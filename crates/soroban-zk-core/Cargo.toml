@@ -2,6 +2,7 @@
 name = "soroban-zk-core"
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.100.0" # MSRV — keep in sync with the other publishable crates (CONTRIBUTING.md §8)
 description = "Core cryptographic primitives for Soroban ZK Standard."
 repository = "https://github.com/georgegoldman/Soroban-ZK-Std"
 license.workspace = true
