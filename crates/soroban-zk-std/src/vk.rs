@@ -32,7 +32,7 @@
 
 use alloc::vec::Vec;
 use ethnum::u256;
-use soroban_sdk::{contracttype, Bytes, Env};
+use soroban_sdk::{contracttype, Bytes, Env, Symbol};
 use soroban_zk_core::{G1Affine, ZkError};
 
 use crate::groth16::{g1_from_bytes, g2_from_bytes, Groth16VerifyingKey};
@@ -66,10 +66,14 @@ const VK_HEADER_BYTES: usize = G1_BYTES + 3 * 128 + 4;
 #[contracttype]
 #[derive(Clone)]
 pub enum VkStorageKey {
-    /// Header describing the chunked payload.
+    /// Header describing the chunked payload for the default (single-VK) slot.
     VkMeta,
-    /// The `i`-th chunk of the serialized verification key.
+    /// The `i`-th chunk of the serialized default verification key.
     VkChunk(u32),
+    /// Header describing the chunked payload for a circuit-namespaced VK.
+    CircuitVkMeta(Symbol),
+    /// The `i`-th chunk of the serialized verification key for a named circuit.
+    CircuitVkChunk(Symbol, u32),
 }
 
 /// Header stored at [`VkStorageKey::VkMeta`].
@@ -187,13 +191,14 @@ pub fn vk_from_bytes(_env: &Env, bytes: &Bytes) -> Result<OwnedVerifyingKey, ZkE
     })
 }
 
-/// Persists a verification key to `StorageType::Persistent`, splitting it into
-/// [`VK_CHUNK_SIZE`]-byte chunks. Existing chunks are overwritten, and when the
-/// new key needs fewer chunks than the one it replaces, the now-orphaned
-/// higher-indexed chunks are removed so no stale VK data (or its rent) lingers
-/// on the ledger. Callers must enforce authorization before invoking this (see
-/// `ZkContract::set_verifying_key`).
-pub fn save_vk(env: &Env, vk: &Groth16VerifyingKey) -> Result<(), ZkError> {
+/// Internal helper that persists a verification key under caller-supplied
+/// meta and chunk storage keys.
+fn save_vk_with_keys(
+    env: &Env,
+    vk: &Groth16VerifyingKey,
+    meta_key: &VkStorageKey,
+    chunk_key: impl Fn(u32) -> VkStorageKey,
+) -> Result<(), ZkError> {
     let bytes = vk_to_bytes(env, vk);
     let total = bytes.len() as usize;
     let chunk_count = total.div_ceil(VK_CHUNK_SIZE);
@@ -201,9 +206,9 @@ pub fn save_vk(env: &Env, vk: &Groth16VerifyingKey) -> Result<(), ZkError> {
     let store = env.storage().persistent();
 
     // Purge chunks left over from a larger, previously stored key.
-    if let Some(old) = store.get::<VkStorageKey, VkMeta>(&VkStorageKey::VkMeta) {
+    if let Some(old) = store.get::<VkStorageKey, VkMeta>(meta_key) {
         for i in (chunk_count as u32)..old.chunk_count {
-            store.remove(&VkStorageKey::VkChunk(i));
+            store.remove(&chunk_key(i));
         }
     }
 
@@ -211,7 +216,7 @@ pub fn save_vk(env: &Env, vk: &Groth16VerifyingKey) -> Result<(), ZkError> {
         let start = i * VK_CHUNK_SIZE;
         let end = core::cmp::min(total, start + VK_CHUNK_SIZE);
         let chunk = bytes.slice((start as u32)..(end as u32));
-        let key = VkStorageKey::VkChunk(i as u32);
+        let key = chunk_key(i as u32);
         store.set(&key, &chunk);
         store.extend_ttl(&key, VK_TTL_THRESHOLD, VK_TTL_AMOUNT);
     }
@@ -220,27 +225,25 @@ pub fn save_vk(env: &Env, vk: &Groth16VerifyingKey) -> Result<(), ZkError> {
         chunk_count: chunk_count as u32,
         total_len: total as u32,
     };
-    store.set(&VkStorageKey::VkMeta, &meta);
-    store.extend_ttl(&VkStorageKey::VkMeta, VK_TTL_THRESHOLD, VK_TTL_AMOUNT);
+    store.set(meta_key, &meta);
+    store.extend_ttl(meta_key, VK_TTL_THRESHOLD, VK_TTL_AMOUNT);
     Ok(())
 }
 
-/// Loads a verification key previously written by [`save_vk`] from
-/// `StorageType::Persistent`, reassembling and validating the chunks.
-///
-/// Every successful read also extends the TTL of the meta header and of each
-/// chunk, so a key that is actively used for verification never gets archived
-/// just because nobody re-saved it.
-pub fn load_vk(env: &Env) -> Result<OwnedVerifyingKey, ZkError> {
+/// Internal helper that loads and validates a chunked verification key from
+/// caller-supplied meta and chunk storage keys.
+fn load_vk_with_keys(
+    env: &Env,
+    meta_key: &VkStorageKey,
+    chunk_key: impl Fn(u32) -> VkStorageKey,
+) -> Result<OwnedVerifyingKey, ZkError> {
     let store = env.storage().persistent();
-    let meta: VkMeta = store
-        .get(&VkStorageKey::VkMeta)
-        .ok_or(ZkError::StorageError)?;
-    store.extend_ttl(&VkStorageKey::VkMeta, VK_TTL_THRESHOLD, VK_TTL_AMOUNT);
+    let meta: VkMeta = store.get(meta_key).ok_or(ZkError::StorageError)?;
+    store.extend_ttl(meta_key, VK_TTL_THRESHOLD, VK_TTL_AMOUNT);
 
     let mut full = Bytes::new(env);
     for i in 0..meta.chunk_count {
-        let key = VkStorageKey::VkChunk(i);
+        let key = chunk_key(i);
         let chunk: Bytes = store.get(&key).ok_or(ZkError::StorageError)?;
         store.extend_ttl(&key, VK_TTL_THRESHOLD, VK_TTL_AMOUNT);
         full.append(&chunk);
@@ -252,17 +255,81 @@ pub fn load_vk(env: &Env) -> Result<OwnedVerifyingKey, ZkError> {
     vk_from_bytes(env, &full)
 }
 
+/// Internal helper that removes the meta header and all chunks under
+/// caller-supplied storage keys.
+fn clear_vk_with_keys(env: &Env, meta_key: &VkStorageKey, chunk_key: impl Fn(u32) -> VkStorageKey) {
+    let store = env.storage().persistent();
+    if let Some(meta) = store.get::<VkStorageKey, VkMeta>(meta_key) {
+        for i in 0..meta.chunk_count {
+            store.remove(&chunk_key(i));
+        }
+    }
+    store.remove(meta_key);
+}
+
+/// Persists a verification key to `StorageType::Persistent`, splitting it into
+/// [`VK_CHUNK_SIZE`]-byte chunks. Existing chunks are overwritten, and when the
+/// new key needs fewer chunks than the one it replaces, the now-orphaned
+/// higher-indexed chunks are removed so no stale VK data (or its rent) lingers
+/// on the ledger. Callers must enforce authorization before invoking this (see
+/// `ZkContract::set_verifying_key`).
+pub fn save_vk(env: &Env, vk: &Groth16VerifyingKey) -> Result<(), ZkError> {
+    save_vk_with_keys(env, vk, &VkStorageKey::VkMeta, VkStorageKey::VkChunk)
+}
+
+/// Loads a verification key previously written by [`save_vk`] from
+/// `StorageType::Persistent`, reassembling and validating the chunks.
+///
+/// Every successful read also extends the TTL of the meta header and of each
+/// chunk, so a key that is actively used for verification never gets archived
+/// just because nobody re-saved it.
+pub fn load_vk(env: &Env) -> Result<OwnedVerifyingKey, ZkError> {
+    load_vk_with_keys(env, &VkStorageKey::VkMeta, VkStorageKey::VkChunk)
+}
+
 /// Purges all persistent storage entries holding a verification key (the meta
 /// header and every chunk). Safe to call even when no key is stored; useful as
 /// a cleanup hook after a verification run or when rotating keys.
 pub fn clear_vk(env: &Env) {
-    let store = env.storage().persistent();
-    if let Some(meta) = store.get::<VkStorageKey, VkMeta>(&VkStorageKey::VkMeta) {
-        for i in 0..meta.chunk_count {
-            store.remove(&VkStorageKey::VkChunk(i));
-        }
-    }
-    store.remove(&VkStorageKey::VkMeta);
+    clear_vk_with_keys(env, &VkStorageKey::VkMeta, VkStorageKey::VkChunk);
+}
+
+/// Persists a verification key for a specific `circuit_id` in
+/// `StorageType::Persistent`, namespaced under [`VkStorageKey::CircuitVkMeta`]
+/// and [`VkStorageKey::CircuitVkChunk`].
+///
+/// Existing chunks for `circuit_id` are overwritten and any orphaned chunks
+/// from a larger previous key are purged without affecting other circuits or
+/// the default single-VK slot. Callers must enforce authorization before
+/// invoking this (see `ZkContract::set_circuit_vk`).
+pub fn save_vk_for_circuit(
+    env: &Env,
+    circuit_id: Symbol,
+    vk: &Groth16VerifyingKey,
+) -> Result<(), ZkError> {
+    let meta_key = VkStorageKey::CircuitVkMeta(circuit_id.clone());
+    save_vk_with_keys(env, vk, &meta_key, |i| {
+        VkStorageKey::CircuitVkChunk(circuit_id.clone(), i)
+    })
+}
+
+/// Loads the verification key previously written by [`save_vk_for_circuit`]
+/// for `circuit_id` from `StorageType::Persistent`, extending TTLs on read.
+pub fn load_vk_for_circuit(env: &Env, circuit_id: Symbol) -> Result<OwnedVerifyingKey, ZkError> {
+    let meta_key = VkStorageKey::CircuitVkMeta(circuit_id.clone());
+    load_vk_with_keys(env, &meta_key, |i| {
+        VkStorageKey::CircuitVkChunk(circuit_id.clone(), i)
+    })
+}
+
+/// Purges all persistent storage entries holding the verification key for
+/// `circuit_id` without affecting other circuits or the default single-VK slot.
+/// Safe to call even when no key is stored for `circuit_id`.
+pub fn clear_vk_for_circuit(env: &Env, circuit_id: Symbol) {
+    let meta_key = VkStorageKey::CircuitVkMeta(circuit_id.clone());
+    clear_vk_with_keys(env, &meta_key, |i| {
+        VkStorageKey::CircuitVkChunk(circuit_id.clone(), i)
+    });
 }
 
 /// Canonical BN254 G1 generator point `(1, 2)`.
@@ -892,6 +959,129 @@ mod tests {
         let bytes = vk_to_bytes(&e, &vk.as_vk());
         assert_eq!(bytes.len() as usize, VK_HEADER_BYTES + G1_BYTES);
         assert_eq!(vk_from_bytes(&e, &bytes).unwrap(), vk);
+    }
+
+    // ── Circuit-namespaced multi-VK storage tests ───────────────────────────
+
+    #[test]
+    fn circuit_vks_store_three_distinct_circuits_isolated_rotated_and_cleared() {
+        let e = env();
+        let id = e.register(crate::ZkContract, ());
+        e.as_contract(&id, || {
+            let store = e.storage().persistent();
+
+            let deposit = Symbol::new(&e, "deposit");
+            let transfer = Symbol::new(&e, "transfer_2x2");
+            let withdraw = Symbol::new(&e, "withdraw");
+
+            let vk_deposit = vk_with_ic(2);
+            let vk_transfer = vk_with_ic(ic_len_for_chunks(2));
+            let vk_withdraw = vk_with_ic(4);
+            let vk_global = vk_with_ic(3);
+
+            // Store 3 distinct circuit VKs simultaneously alongside the legacy global VK.
+            save_vk(&e, &vk_global.as_vk()).unwrap();
+            save_vk_for_circuit(&e, deposit.clone(), &vk_deposit.as_vk()).unwrap();
+            save_vk_for_circuit(&e, transfer.clone(), &vk_transfer.as_vk()).unwrap();
+            save_vk_for_circuit(&e, withdraw.clone(), &vk_withdraw.as_vk()).unwrap();
+
+            // Isolation: each slot loads its own exact VK.
+            assert_eq!(load_vk(&e).unwrap(), vk_global);
+            assert_eq!(
+                load_vk_for_circuit(&e, deposit.clone()).unwrap(),
+                vk_deposit
+            );
+            assert_eq!(
+                load_vk_for_circuit(&e, transfer.clone()).unwrap(),
+                vk_transfer
+            );
+            assert_eq!(
+                load_vk_for_circuit(&e, withdraw.clone()).unwrap(),
+                vk_withdraw
+            );
+            assert!(store.has(&VkStorageKey::CircuitVkChunk(transfer.clone(), 1)));
+
+            // Rotation: shrink the multi-chunk `transfer_2x2` VK to a single-chunk VK.
+            // Orphaned chunks for `transfer_2x2` must be purged without touching other circuits.
+            let vk_transfer_v2 = vk_with_ic(5);
+            save_vk_for_circuit(&e, transfer.clone(), &vk_transfer_v2.as_vk()).unwrap();
+            assert_eq!(
+                load_vk_for_circuit(&e, transfer.clone()).unwrap(),
+                vk_transfer_v2
+            );
+            assert!(!store.has(&VkStorageKey::CircuitVkChunk(transfer.clone(), 1)));
+            assert_eq!(
+                load_vk_for_circuit(&e, deposit.clone()).unwrap(),
+                vk_deposit
+            );
+            assert_eq!(
+                load_vk_for_circuit(&e, withdraw.clone()).unwrap(),
+                vk_withdraw
+            );
+            assert_eq!(load_vk(&e).unwrap(), vk_global);
+
+            // Cleanup: clearing `deposit` removes only `deposit`'s entries.
+            clear_vk_for_circuit(&e, deposit.clone());
+            assert_eq!(
+                load_vk_for_circuit(&e, deposit.clone()),
+                Err(ZkError::StorageError)
+            );
+            assert!(!store.has(&VkStorageKey::CircuitVkMeta(deposit.clone())));
+            assert!(!store.has(&VkStorageKey::CircuitVkChunk(deposit.clone(), 0)));
+            assert_eq!(
+                load_vk_for_circuit(&e, transfer.clone()).unwrap(),
+                vk_transfer_v2
+            );
+            assert_eq!(
+                load_vk_for_circuit(&e, withdraw.clone()).unwrap(),
+                vk_withdraw
+            );
+            assert_eq!(load_vk(&e).unwrap(), vk_global);
+
+            // Clearing a circuit that has no stored VK is a safe no-op.
+            clear_vk_for_circuit(&e, Symbol::new(&e, "nonexistent"));
+        });
+    }
+
+    #[test]
+    fn circuit_vk_negative_cases_fail_closed_without_affecting_siblings() {
+        let e = env();
+        let id = e.register(crate::ZkContract, ());
+        e.as_contract(&id, || {
+            let store = e.storage().persistent();
+            let alpha = Symbol::new(&e, "alpha");
+            let beta = Symbol::new(&e, "beta");
+
+            // Unregistered circuit returns StorageError.
+            assert_eq!(
+                load_vk_for_circuit(&e, alpha.clone()),
+                Err(ZkError::StorageError)
+            );
+
+            let vk_alpha = vk_with_ic(ic_len_for_chunks(2));
+            let vk_beta = vk_with_ic(2);
+            save_vk_for_circuit(&e, alpha.clone(), &vk_alpha.as_vk()).unwrap();
+            save_vk_for_circuit(&e, beta.clone(), &vk_beta.as_vk()).unwrap();
+
+            // Corrupting a chunk for `alpha` fails closed while `beta` remains readable.
+            store.set(
+                &VkStorageKey::CircuitVkChunk(alpha.clone(), 0),
+                &SdkBytes::from_array(&e, &[0xbb; 16]),
+            );
+            assert_eq!(
+                load_vk_for_circuit(&e, alpha.clone()),
+                Err(ZkError::DeserializationError)
+            );
+            assert_eq!(load_vk_for_circuit(&e, beta.clone()).unwrap(), vk_beta);
+
+            // Removing a chunk for `alpha` returns StorageError.
+            store.remove(&VkStorageKey::CircuitVkChunk(alpha.clone(), 1));
+            assert_eq!(
+                load_vk_for_circuit(&e, alpha.clone()),
+                Err(ZkError::StorageError)
+            );
+            assert_eq!(load_vk_for_circuit(&e, beta.clone()).unwrap(), vk_beta);
+        });
     }
 
     // Touch Groth16Proof so the import is not flagged unused in builds that
