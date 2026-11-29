@@ -318,6 +318,16 @@ pub struct KzgEvalProofInputs<'a> {
     pub omega: u256,
 }
 
+#[inline(always)]
+fn is_g1_identity(p: G1Affine) -> bool {
+    p.x == u256::from(0u8) && p.y == u256::from(0u8)
+}
+
+#[inline(always)]
+fn is_valid_g1_commitment(p: G1Affine) -> bool {
+    is_g1_identity(p) || Bn254::is_valid_g1_subgroup(p.x, p.y)
+}
+
 /// Computes the LHS and RHS G1 points for the batched KZG pairing check.
 ///
 /// Returns `(lhs, rhs)` where:
@@ -343,6 +353,10 @@ pub struct KzgEvalProofInputs<'a> {
 /// Returns [`ZkError::InvalidInput`] if:
 /// - `commitments` and `evaluations_at_zeta` have different lengths.
 /// - Either slice is empty.
+/// - `w_zeta` or `w_zeta_omega` is not a valid BN254 G1 subgroup point
+///   (off-curve, non-canonical coordinate, or identity).
+/// - `commitment_at_zeta_omega` or any element in `commitments` is neither a
+///   valid BN254 G1 subgroup point nor the canonical identity `(0, 0)`.
 ///
 /// Returns [`ZkError::InvalidFieldElement`] if any evaluation is ≥ Fr modulus
 /// or any challenge (`v`, `u`, `zeta`, `omega`) is ≥ Fr modulus.
@@ -353,6 +367,24 @@ pub fn kzg_eval_proof_points(
     let k = inputs.commitments.len();
     if k == 0 || k != inputs.evaluations_at_zeta.len() {
         return Err(ZkError::InvalidInput);
+    }
+
+    // Validate all G1 points before any curve arithmetic to prevent
+    // invalid-curve attacks. Opening proofs must lie in the prime-order G1
+    // subgroup; commitments may additionally be the canonical identity (0, 0)
+    // for zero polynomials.
+    if !Bn254::is_valid_g1_subgroup(inputs.w_zeta.x, inputs.w_zeta.y)
+        || !Bn254::is_valid_g1_subgroup(inputs.w_zeta_omega.x, inputs.w_zeta_omega.y)
+    {
+        return Err(ZkError::InvalidInput);
+    }
+    if !is_valid_g1_commitment(inputs.commitment_at_zeta_omega) {
+        return Err(ZkError::InvalidInput);
+    }
+    for &c in inputs.commitments {
+        if !is_valid_g1_commitment(c) {
+            return Err(ZkError::InvalidInput);
+        }
     }
 
     // Validate all scalars are in [0, r).
@@ -1039,5 +1071,122 @@ mod tests {
         let p1 = plonk_batch_verify_points(&inputs, &[1u8; 32]).unwrap();
         let p2 = plonk_batch_verify_points(&inputs, &[2u8; 32]).unwrap();
         assert!(p1 != p2, "batch output must depend on the seed");
+    }
+
+    // =========================================================================
+    // G1 Curve / Subgroup Validation Tests
+    // =========================================================================
+
+    fn off_curve_g1() -> G1Affine {
+        // (1, 3): 3^2 = 9 != 1^3 + 3 = 4 (mod Fq)
+        G1Affine {
+            x: u256::from(1u8),
+            y: u256::from(3u8),
+        }
+    }
+
+    fn identity_g1() -> G1Affine {
+        G1Affine {
+            x: u256::from(0u8),
+            y: u256::from(0u8),
+        }
+    }
+
+    #[test]
+    fn kzg_eval_proof_points_rejects_off_curve_w_zeta() {
+        let mut inputs = kzg_fixture();
+        inputs.w_zeta = off_curve_g1();
+        assert_eq!(kzg_eval_proof_points(&inputs), Err(ZkError::InvalidInput));
+    }
+
+    #[test]
+    fn kzg_eval_proof_points_rejects_off_curve_w_zeta_omega() {
+        let mut inputs = kzg_fixture();
+        inputs.w_zeta_omega = off_curve_g1();
+        assert_eq!(kzg_eval_proof_points(&inputs), Err(ZkError::InvalidInput));
+    }
+
+    #[test]
+    fn kzg_eval_proof_points_rejects_non_canonical_w_zeta() {
+        let mut inputs = kzg_fixture();
+        inputs.w_zeta = G1Affine {
+            x: u256::from(1u8) + Bn254::FQ_MODULUS,
+            y: u256::from(2u8),
+        };
+        assert_eq!(kzg_eval_proof_points(&inputs), Err(ZkError::InvalidInput));
+    }
+
+    #[test]
+    fn kzg_eval_proof_points_rejects_identity_opening_proofs() {
+        let mut inputs = kzg_fixture();
+        inputs.w_zeta = identity_g1();
+        assert_eq!(kzg_eval_proof_points(&inputs), Err(ZkError::InvalidInput));
+
+        let mut inputs = kzg_fixture();
+        inputs.w_zeta_omega = identity_g1();
+        assert_eq!(kzg_eval_proof_points(&inputs), Err(ZkError::InvalidInput));
+    }
+
+    #[test]
+    fn kzg_eval_proof_points_rejects_off_curve_commitment_at_zeta_omega() {
+        let mut inputs = kzg_fixture();
+        inputs.commitment_at_zeta_omega = off_curve_g1();
+        assert_eq!(kzg_eval_proof_points(&inputs), Err(ZkError::InvalidInput));
+    }
+
+    #[test]
+    fn kzg_eval_proof_points_rejects_corrupted_wire_commitment() {
+        let bad_commitments = [dummy_g1(), off_curve_g1()];
+        let evals = [u256::from(3u8), u256::from(5u8)];
+        let inputs = KzgEvalProofInputs {
+            commitments: &bad_commitments,
+            evaluations_at_zeta: &evals,
+            ..kzg_fixture()
+        };
+        assert_eq!(kzg_eval_proof_points(&inputs), Err(ZkError::InvalidInput));
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn kzg_eval_proof_points_allows_canonical_identity_commitments() {
+        let zero_commitments = [identity_g1()];
+        let evals = [u256::from(0u8)];
+        let inputs = KzgEvalProofInputs {
+            commitments: &zero_commitments,
+            evaluations_at_zeta: &evals,
+            commitment_at_zeta_omega: identity_g1(),
+            ..kzg_fixture()
+        };
+        assert!(kzg_eval_proof_points(&inputs).is_ok());
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn plonk_batch_rejects_invalid_g1_points() {
+        let mut bad_w_zeta = kzg_fixture();
+        bad_w_zeta.w_zeta = off_curve_g1();
+        assert_eq!(
+            plonk_batch_verify_points(&[kzg_fixture(), bad_w_zeta], &[7u8; 32]),
+            Err(ZkError::InvalidInput)
+        );
+
+        let mut bad_w_zeta_omega = kzg_fixture();
+        bad_w_zeta_omega.w_zeta_omega = off_curve_g1();
+        assert_eq!(
+            plonk_batch_verify_points(&[kzg_fixture(), bad_w_zeta_omega], &[7u8; 32]),
+            Err(ZkError::InvalidInput)
+        );
+
+        let bad_commitments = [off_curve_g1()];
+        let evals = [u256::from(3u8)];
+        let bad_wire = KzgEvalProofInputs {
+            commitments: &bad_commitments,
+            evaluations_at_zeta: &evals,
+            ..kzg_fixture()
+        };
+        assert_eq!(
+            plonk_batch_verify_points(&[kzg_fixture(), bad_wire], &[7u8; 32]),
+            Err(ZkError::InvalidInput)
+        );
     }
 }
