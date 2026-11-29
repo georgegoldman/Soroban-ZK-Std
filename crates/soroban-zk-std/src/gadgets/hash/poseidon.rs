@@ -17,18 +17,27 @@ pub fn poseidon_hash(env: &Env, inputs: &[U256]) -> U256 {
     crate::poseidon2::hash_to_field(env, inputs)
 }
 
-/// Hash a message supplied as pre-chunked blocks. Each chunk is absorbed
-/// separately, giving domain separation between chunks. Every chunk must have
-/// width `<= rate` (2 for BN254 t=3); the last chunk may be shorter.
+/// Hash a message supplied as pre-chunked blocks. Each chunk is framed with
+/// `(chunk_index, chunk.len())` before absorbing its elements, giving domain
+/// separation between chunks so distinct chunk partitions cannot collide.
+/// Every chunk must have width `<= rate` (2 for BN254 t=3); the last chunk may
+/// be shorter.
 ///
 /// The overall digest is the Poseidon2 squeeze after all chunks are absorbed.
 pub fn poseidon_hash_chunked(env: &Env, chunks: &[Vec<U256>]) -> Result<U256, ZkError> {
     let rate: u32 = 2;
     let mut sponge = crate::poseidon2::Poseidon2Sponge::new(env);
-    for chunk in chunks {
+    for (chunk_index, chunk) in chunks.iter().enumerate() {
         if chunk.len() > rate {
             return Err(ZkError::InvalidInput);
         }
+        // Frame each chunk with (chunk_index, chunk.len()) for domain separation.
+        let frame = [
+            U256::from_u128(env, chunk_index as u128),
+            U256::from_u128(env, chunk.len() as u128),
+        ];
+        sponge.absorb(&frame);
+
         // Convert the soroban Vec chunk into a stack slice for the sponge.
         let mut buf = [U256::from_u128(env, 0), U256::from_u128(env, 0)];
         for (i, x) in chunk.iter().enumerate() {
@@ -55,13 +64,51 @@ mod tests {
     }
 
     #[test]
-    fn chunked_matches_flat_for_two_elements() {
+    fn chunked_frames_single_chunk_with_index_and_length() {
         let env = env();
         let a = U256::from_u128(&env, 1);
         let b = U256::from_u128(&env, 2);
-        let flat = poseidon_hash(&env, &[a.clone(), b.clone()]);
+        let expected = poseidon_hash(
+            &env,
+            &[
+                U256::from_u128(&env, 0),
+                U256::from_u128(&env, 2),
+                a.clone(),
+                b.clone(),
+            ],
+        );
         let chunked = poseidon_hash_chunked(&env, &[vec![&env, a, b]]).unwrap();
-        assert_eq!(flat, chunked);
+        assert_eq!(expected, chunked);
+    }
+
+    #[test]
+    fn chunked_distinct_partitions_do_not_collide() {
+        let env = env();
+        let one = U256::from_u128(&env, 1);
+        let two = U256::from_u128(&env, 2);
+        let three = U256::from_u128(&env, 3);
+
+        let left = poseidon_hash_chunked(
+            &env,
+            &[
+                vec![&env, one.clone(), two.clone()],
+                vec![&env, three.clone()],
+            ],
+        )
+        .unwrap();
+        let right =
+            poseidon_hash_chunked(&env, &[vec![&env, one], vec![&env, two, three]]).unwrap();
+        assert_ne!(left, right);
+    }
+
+    #[test]
+    fn chunked_empty_chunks_and_empty_slice_are_distinct() {
+        let env = env();
+        let no_chunks = poseidon_hash_chunked(&env, &[]).unwrap();
+        let one_empty_chunk = poseidon_hash_chunked(&env, &[vec![&env]]).unwrap();
+        let two_empty_chunks = poseidon_hash_chunked(&env, &[vec![&env], vec![&env]]).unwrap();
+        assert_ne!(no_chunks, one_empty_chunk);
+        assert_ne!(one_empty_chunk, two_empty_chunks);
     }
 
     #[test]
