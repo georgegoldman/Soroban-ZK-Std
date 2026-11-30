@@ -1,0 +1,185 @@
+name: Semver & MSRV
+
+# Issue #682 — two release-engineering gates that protect consumers of the
+# published crates. Both only run when the crate sources or manifests change.
+#
+#   msrv          Reads `rust-version` out of every publishable crate and builds
+#                 the workspace with that exact toolchain, so the declared MSRV
+#                 can never drift away from what CI actually compiles.
+#   semver-checks Compares each publishable crate's public API against its latest
+#                 crates.io release. It skips with a notice until a crate has its
+#                 first release, so it is safe to land before #622 ships.
+#
+# The MSRV lives in the manifests, not in this file: one source of truth.
+# See CONTRIBUTING.md §8 for how to bump it and for intentional API breaks.
+on:
+  pull_request:
+    branches: [main, master, develop]
+    paths:
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/semver.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  msrv:
+    name: 🦀 MSRV Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      # The manifests are the single source of truth for the MSRV: this step
+      # fails if a publishable crate forgets `rust-version` (or if the crates
+      # disagree), so a bump cannot be half-applied.
+      - name: Read the declared MSRV
+        id: msrv
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import glob
+          import sys
+          import tomllib
+
+          declared = {}
+          for manifest in sorted(glob.glob("crates/*/Cargo.toml")):
+              with open(manifest, "rb") as fh:
+                  package = tomllib.load(fh)["package"]
+              # `publish = false` crates are never consumed from a registry.
+              if package.get("publish") is False:
+                  continue
+              msrv = package.get("rust-version")
+              if not msrv:
+                  sys.exit(f"{manifest}: publishable crate declares no `rust-version`")
+              declared[manifest] = msrv
+
+          if not declared:
+              sys.exit("no publishable crate found under crates/*/Cargo.toml")
+
+          versions = set(declared.values())
+          if len(versions) != 1:
+              sys.exit(f"publishable crates disagree on `rust-version`: {declared}")
+
+          version = versions.pop()
+          print(f"version={version}")
+          print(f"crates={','.join(sorted(declared))}")
+          PY
+
+      - name: Setup Rust ${{ steps.msrv.outputs.version }}
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: ${{ steps.msrv.outputs.version }}
+          targets: wasm32v1-none
+
+      - name: Cache Cargo Registry
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-msrv-${{ hashFiles('**/Cargo.lock') }}
+
+      # Guards against `rust-toolchain.toml` (or an inherited default) silently
+      # overriding the declared MSRV: the build must use exactly that compiler.
+      - name: Verify the active toolchain is the declared MSRV
+        env:
+          DECLARED_MSRV: ${{ steps.msrv.outputs.version }}
+        run: |
+          ACTIVE=$(rustc --version | awk '{print $2}')
+          echo "declared MSRV: $DECLARED_MSRV"
+          echo "active rustc:  $ACTIVE"
+          if [ "$ACTIVE" != "$DECLARED_MSRV" ]; then
+            echo "::error::Building with rustc $ACTIVE but the crates declare rust-version = $DECLARED_MSRV."
+            exit 1
+          fi
+
+      - name: 🧪 Check workspace on the MSRV
+        run: cargo check --workspace --all-targets --all-features
+
+      - name: 🔨 Build verifier-sample WASM on the MSRV
+        run: cargo build --release --target wasm32v1-none -p verifier-sample
+
+  semver-checks:
+    name: 📈 Semver Checks (${{ matrix.crate }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      # `publish = false` crates (soroban-zk-cli) are deliberately absent.
+      matrix:
+        crate: [soroban-zk-core, soroban-zk-macros, soroban-zk-std]
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Read the working version
+        id: local
+        env:
+          CRATE: ${{ matrix.crate }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import os
+          import tomllib
+
+          with open(f"crates/{os.environ['CRATE']}/Cargo.toml", "rb") as fh:
+              print(f"version={tomllib.load(fh)['package']['version']}")
+          PY
+
+      # cargo-semver-checks needs a released baseline. A crate that has never
+      # been published has none yet, so report it and skip rather than failing
+      # every PR until the first release exists.
+      - name: Look up the latest published release
+        id: baseline
+        env:
+          CRATE: ${{ matrix.crate }}
+          LOCAL: ${{ steps.local.outputs.version }}
+        run: |
+          set -uo pipefail
+          API="https://crates.io/api/v1/crates/$CRATE"
+          CODE=$(curl -sS -H "User-Agent: soroban-zk-std-ci (semver.yml)" \
+            -o /tmp/crate.json -w '%{http_code}' "$API" || echo "000")
+
+          if [ "$CODE" = "404" ]; then
+            echo "published=false" >> "$GITHUB_OUTPUT"
+            echo "::notice title=Semver checks skipped::$CRATE is not on crates.io yet; nothing to compare against until the first release exists."
+            exit 0
+          fi
+          if [ "$CODE" != "200" ]; then
+            echo "::error::crates.io returned HTTP $CODE for $CRATE; refusing to skip silently."
+            exit 1
+          fi
+
+          VERSION=$(python3 -c 'import json; c = json.load(open("/tmp/crate.json"))["crate"]; print(c.get("max_stable_version") or c["max_version"])')
+          echo "published=true" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          if [ "$VERSION" = "$LOCAL" ]; then
+            echo "same_version=true" >> "$GITHUB_OUTPUT"
+            echo "::notice title=Semver baseline::$CRATE $VERSION is the latest release and the working version; reporting drift informationally. The check becomes blocking once the version is bumped for a release."
+          else
+            echo "same_version=false" >> "$GITHUB_OUTPUT"
+            echo "::notice title=Semver baseline::comparing $CRATE $VERSION (latest release) -> $LOCAL (this PR)."
+          fi
+
+      # Blocking when the PR also bumps the version (a release is being
+      # prepared, so any break must be covered by that bump). While the working
+      # version equals the published one the repo may legitimately carry
+      # unversioned changes since that snapshot was taken, so breaks are
+      # reported without failing the PR — nothing is silently lost either way.
+      - name: 📈 Check public API against ${{ matrix.crate }} ${{ steps.baseline.outputs.version }}
+        if: steps.baseline.outputs.published == 'true'
+        continue-on-error: ${{ steps.baseline.outputs.same_version == 'true' }}
+        uses: obi1kenobi/cargo-semver-checks-action@6b69fcf40e9b5fb17adeb57e4b6ecd020649a239 # v2
+        with:
+          package: ${{ matrix.crate }}
+          baseline-version: ${{ steps.baseline.outputs.version }}

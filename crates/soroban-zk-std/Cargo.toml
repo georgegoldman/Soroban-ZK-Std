@@ -2,6 +2,7 @@
 name = "soroban-zk-std"
 version = "0.1.4"
 edition = "2021"
+rust-version = "1.100.0" # MSRV — keep in sync with the other publishable crates (CONTRIBUTING.md §8)
 description = "A high-performance cryptographic standard library for Stellar Protocol 25 ZK-Primitives."
 repository = "https://github.com/georgegoldman/Soroban-ZK-Std"
 readme = "README.md"

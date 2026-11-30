@@ -54,7 +54,8 @@ This is exactly what CI runs on every PR:
 > skips Clippy and tests.
 
 CI additionally runs **Miri** (memory safety, `soroban-zk-core`), **Kani** (formal proofs), the
-**Halo2 primitives** tests and `cargo-deny` (dependency audit). If your change touches
+**Halo2 primitives** tests, `cargo-deny` (dependency audit), the **MSRV** build and
+**cargo-semver-checks** (`.github/workflows/semver.yml`, see §8). If your change touches
 `unsafe`, `zeroize`, padding or field math, run Miri locally.
 
 ## 3. Project rules
@@ -120,6 +121,55 @@ We have been targeted by malicious pull requests ("PolinRider"-style droppers). 
 - Maintainers review in the order the CI is green; failing CI = not reviewed.
 - Address review comments with new commits; do not force-push over reviewed history without saying so.
 - Maintainers merge only when **all** checks are green.
+
+---
+
+## 8. Release engineering: MSRV and breaking changes
+
+### Minimum supported Rust version (MSRV)
+
+Every publishable crate (`soroban-zk-core`, `soroban-zk-macros`, `soroban-zk-std`)
+declares its MSRV in `Cargo.toml` with `rust-version`. It currently matches the pin in
+`rust-toolchain.toml` (**1.100.0**), so the MSRV is not a guess: the `msrv` job in
+`.github/workflows/semver.yml` reads `rust-version` straight out of the manifests and builds
+with exactly that toolchain (plus the `wasm32v1-none` contract build).
+
+The manifests are the single source of truth. That job fails if a publishable crate is
+missing `rust-version` or if the crates disagree, so the bump cannot be half-applied.
+
+**To bump the MSRV** (the lowest supported version goes *up*):
+
+1. Change `rust-version` in all three publishable manifests in one commit.
+2. Bump `channel` in `rust-toolchain.toml` and the version in this guide in the same series
+   (`rust-toolchain.toml` is maintainer-only — open an issue first).
+3. Install the new toolchain and run `make ci-rust` with it.
+4. Treat it as **breaking for users**: bump the crate version as described below and state
+   `MSRV raised to X.Y.Z` in the PR description. `cargo-semver-checks` does not detect a
+   raised MSRV — reviewers do.
+
+### Shipping an intentional breaking change
+
+The `semver-checks` job runs on every PR that touches `crates/**` and compares each
+publishable crate's public API against its latest release on crates.io. Until a crate has
+its first release it prints a notice and skips, so this is safe before #622 lands.
+
+How the job reads the result:
+
+- **Version bumped** (e.g. `0.1.4 → 0.2.0`): the check is **blocking** — a release is being
+  prepared, so every break must be covered by that bump.
+- **Version unchanged**: the check still runs and reports any drift, but as an informational
+  notice. A published version is a frozen snapshot while `main` keeps moving, so the repo can
+  legitimately differ from it before the next version bump.
+
+When you really do mean to break the API:
+
+1. Bump the version in that crate's `Cargo.toml` so the break is allowed: `0.1.4 → 0.2.0`
+   while pre-1.0, `1.4.0 → 2.0.0` once stable. A patch or minor bump on a 1.x crate keeps
+   the check red — that is the point of the gate.
+2. Mark the PR title breaking: `feat(std)!: drop the legacy proof encoding`.
+3. Explain the break in the PR description (what changed, who is affected, how to migrate)
+   and add a `BREAKING CHANGE:` footer to the commit body.
+4. Remove or deprecate the old items in the same PR; no half-migrated APIs.
 
 ---
 
