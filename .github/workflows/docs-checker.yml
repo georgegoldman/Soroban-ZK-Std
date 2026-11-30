@@ -28,6 +28,7 @@ on:
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: "-D warnings"
+  RUSTDOCFLAGS: "-D warnings -D rustdoc::broken_intra_doc_links"
 
 permissions:
   contents: read
@@ -282,12 +283,10 @@ jobs:
       - name: Run cargo doc
         run: |
           echo "=== Running cargo doc ==="
-          cargo doc --no-deps --workspace 2>&1 | tee cargo-doc.log || true
+          cargo doc --no-deps --workspace 2>&1 | tee cargo-doc.log
 
-          if grep -q "warning\|error" cargo-doc.log; then
-            echo "⚠️  cargo doc generated warnings/errors"
-            cat cargo-doc.log
-          fi
+      - name: Run documentation tests
+        run: cargo test --doc --workspace
 
       - name: Check for # Safety docs in unsafe code
         run: |
