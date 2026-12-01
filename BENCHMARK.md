@@ -16,7 +16,7 @@ per transaction. The results below confirm that a complete Groth16 verification
 |---------------------|----------------------------------|
 | Soroban SDK version | 25.3.0                           |
 | Stellar Protocol    | 25                               |
-| Target              | `wasm32-unknown-unknown`         |
+| Target              | `wasm32v1-none`                  |
 | Measurement API     | `env.cost_estimate().budget().cpu_instruction_cost()` |
 | Profile             | `release` (`opt-level = z`, `lto = true`) |
 
