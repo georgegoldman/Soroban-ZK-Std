@@ -45,7 +45,7 @@ Before running either suite, ensure your environment matches the setup
 described in the main `README.md`:
 
 ~~~
-rustup target add wasm32-unknown-unknown
+rustup target add wasm32v1-none
 cargo install --locked soroban-cli
 ~~~
 
@@ -81,30 +81,41 @@ For field arithmetic, typical properties include:
 ## 3.2 Running the Existing Suite
 
 ~~~
-cargo test --package zk-core --lib proptest
+cargo test -p soroban-zk-core --test proptest_fr --test proptest_fq
 ~~~
 
-This runs every function annotated with `proptest!` across the `zk-core`
-crate. By default each property is checked against 256 randomly generated
-cases. Failures are automatically minimised by `proptest` to the smallest
+This runs the property suites in `crates/soroban-zk-core/tests/`, which cover
+the scalar field $\mathbb{F}_r$ (`proptest_fr`) and the base field
+$\mathbb{F}_q$ (`proptest_fq`) plus the PLONK gate evaluator
+(`proptest_plonk_gate`). Each file sets its own case count with
+`ProptestConfig::with_cases`, so the number of generated inputs differs per
+suite. Failures are automatically minimised by `proptest` to the smallest
 input that reproduces the failure, called **shrinking**.
 
-To run a single property test module, for example the $\mathbb{F}_{q^2}$
+To run a single suite, for example the base-field $\mathbb{F}_q$
 arithmetic properties:
 
 ~~~
-cargo test --package zk-core --lib fq2::proptests
+cargo test -p soroban-zk-core --test proptest_fq
 ~~~
 
 ## 3.3 Increasing Case Count for Deeper Search
 
-The default case count is intentionally low for fast local iteration.
-Before submitting a PR that touches arithmetic, run with a higher case
-count to search a wider input space:
+The checked-in case count is intentionally low for fast local iteration.
+Before submitting a PR that touches arithmetic, raise it temporarily to
+search a wider input space:
+
+~~~rust
+#![proptest_config(ProptestConfig::with_cases(10_000))]
+~~~
 
 ~~~
-PROPTEST_CASES=10000 cargo test --package zk-core --lib proptest
+cargo test -p soroban-zk-core --test proptest_fq
 ~~~
+
+Do not commit the raised count: the checked-in value is what keeps CI fast.
+(The `PROPTEST_CASES` environment variable is only read when a suite does not
+set `with_cases` itself, and these suites all set it explicitly.)
 
 ## 3.4 Writing a New Property Test
 
@@ -156,9 +167,10 @@ fn any_nonzero_fq2() -> impl Strategy<Value = Fq2> {
 }
 ~~~
 
-If you are testing a new field or curve type, add the corresponding
-strategy to `zk-core/src/testutils/strategies.rs` rather than duplicating
-generator logic in individual test modules.
+If you are testing a new field or curve type, keep the seed-to-element helper
+next to the suite in `crates/soroban-zk-core/tests/`, the way `fr_from_seed`
+and `fq_from_seed` do, rather than duplicating generator logic in individual
+test modules.
 
 ## 3.6 What a Property Test Cannot Catch
 
@@ -184,12 +196,12 @@ implementations, almost always this library's.
 ## 4.2 Running the Differential Suite
 
 ~~~
-cargo test --package zk-core --lib differential --features differential-testing
+cargo test -p soroban-zk-core --test differential_ark
 ~~~
 
-The `differential-testing` feature flag gates the reference crate
-dependency so it is never pulled into the production `no_std` build. This
-flag must never be enabled outside test builds.
+The reference implementation (`ark-bn254`, `ark-ff`, `ark-ec`) is declared as a
+dev-dependency, so it is compiled for host-side test targets only and is never
+pulled into the production `no_std` build.
 
 ## 4.3 Suite Coverage
 
@@ -206,7 +218,7 @@ The current differential suite covers:
 ## 4.4 Writing a New Differential Test
 
 ~~~
-#[cfg(all(test, feature = "differential-testing"))]
+#[cfg(test)]
 mod differential {
     use super::*;
     use reference_crate::Fq2 as RefFq2;
@@ -283,8 +295,10 @@ it as a regression test rather than relying on `proptest`'s seed file alone:
 ~~~
 #[test]
 fn regression_fq2_mul_overflow_case() {
-    // Discovered by proptest 2026-XX-XX, shrunk from a 10000-case run.
-    // See issue #XXX for context.
+    // Shrunk by `proptest` from a failing `fq2_mul` case: both multiplicands
+    // sat near the modulus, where the unreduced product overflows before the
+    // reduction step. The shrunk operands are pinned here so the case stays
+    // covered even when `proptest` draws a different seed on the next run.
     let a = Fq2::new(Fq::from_hex("..."), Fq::from_hex("..."));
     let b = Fq2::new(Fq::from_hex("..."), Fq::from_hex("..."));
     let result = fq2_mul(a, b);
@@ -299,19 +313,129 @@ seed used by `proptest` changes between CI runs.
 
 # 6. Running the Full Suite Before a PR
 
-Before opening a PR, run the complete sequence used by CI:
+Before opening a PR, run the complete sequence used by CI. The Rust half of the
+pipeline has a single entry point, `make ci-rust`; the memory-safety and formal
+tooling runs separately and is documented in the sections below.
 
-~~~
-make clippy
-make fmt
-cargo test --workspace
-PROPTEST_CASES=10000 cargo test --package zk-core --lib proptest
-cargo test --package zk-core --lib differential --features differential-testing
-make build-wasm
+## 6.1 `make ci-rust` — the one command
+
+`make ci-rust` is a local mirror of `.github/workflows/ci.yml` and must pass
+with zero errors and zero warnings. It runs, in order:
+
+| Step | Command | What it protects |
+|------|---------|------------------|
+| Security scan | `make security-check` | Supply-chain / hidden payload detection |
+| Format check | `cargo fmt --all -- --check` | No style noise in diffs |
+| Strict lint | `cargo clippy --all-targets --all-features -- -D warnings` | Zero warnings |
+| Tests | `cargo test --release` | Every unit, integration, proptest and differential target |
+| WASM size | `make wasm-size-check` | `verifier-sample` must stay **≤ 64 KB** |
+
+~~~bash
+make ci-rust
 ~~~
 
-All of these must pass with zero failures and zero warnings before the
-PR checklist can be honestly checked off.
+`rust-toolchain.toml` pins Rust 1.100.0 with `clippy`, `rustfmt` and the
+`wasm32v1-none` target, so `rustup` installs exactly what CI uses. Do not
+override it: a different compiler produces different Clippy lints, and "it
+passes on my machine" with another version is the most common reason a PR
+fails CI.
+
+`make ci-rust` does not build the documentation site. If you changed anything
+under `frontend/`, also run the full local mirror, which needs `pnpm` and
+network access:
+
+~~~bash
+make ci
+~~~
+
+## 6.2 `make security-check`
+
+The security scan wraps `python3 scripts/check-malware.py`. Every workflow in
+`.github/workflows/` runs it **first**, before any build step and before any
+Node or `pnpm` step, and in CI the trusted scanner is checked out from the base
+branch so a pull request cannot weaken it. It looks for dropper files, hidden
+payloads and the obfuscation patterns described in `CONTRIBUTING.md`.
+
+Run it on its own whenever your change adds files or touches build
+configuration:
+
+~~~bash
+make security-check
+~~~
+
+A pull request that trips this scan is closed rather than reviewed, so a local
+run before pushing is worth the few seconds it takes.
+
+## 6.3 Memory safety with Miri
+
+Part of this library's correctness lives in `unsafe`: `zeroize.rs` writes
+through raw pointers so that a `Drop` provably zeroes the sensitive bytes, and
+that claim is only checkable by an interpreter that tracks pointer provenance.
+
+~~~bash
+rustup +nightly component add miri rust-src   # once
+~~~
+
+The Miri job in `.github/workflows/ci.yml` runs the library target of
+`soroban-zk-core` after dropping any vendoring override, with isolation
+disabled. Reproduce it exactly:
+
+~~~bash
+rm -f .cargo/config.toml
+MIRIFLAGS=-Zmiri-disable-isolation cargo +nightly miri test -p soroban-zk-core --lib
+~~~
+
+Miri is roughly 10,000× slower than native execution on 256-bit arithmetic, so
+tests that do elliptic-curve scalar multiplication, proving or MSM are marked
+`#[cfg_attr(miri, ignore)]`. Any new heavy test must carry the same attribute
+or the Miri job will time out. Run Miri yourself whenever a PR touches
+`unsafe`, `zeroize`, padding or field math; the PR template requires it for
+those changes.
+
+## 6.4 Formal verification with Kani
+
+`crates/soroban-zk-core/src/kani_tests.rs` holds the bounded model-checking
+harnesses. They are gated behind `#[cfg(kani)]`, so they are invisible to a
+normal build, and prove statements for *all* inputs in range rather than
+sampling them like `proptest`:
+
+| Harness | Property proved |
+|---------|-----------------|
+| `verify_fr_add` | `add` of two canonical scalars stays below `r` |
+| `verify_fq_add` / `verify_fq_sub` | base-field add and sub stay below `q` |
+| `verify_foreign_limbs` | adding two values below `2^64` stays below `2^65` |
+| `verify_range_validation` | `is_valid_scalar` rejects `r` and `r + 1`, accepts `r - 1` |
+| `verify_sensitive_buffer_drop_zeroes` | `SensitiveBuffer::drop` zeroes the wrapped value |
+
+Install the verifier once, then run the harnesses for the crate CI checks:
+
+~~~bash
+cargo install --locked kani-verifier
+cargo kani setup
+cargo kani -p soroban-zk-core
+~~~
+
+`.github/workflows/kani.yml` runs the same package on every PR that touches
+`crates/soroban-zk-core/**`. Because Kani does exhaustive search instead of
+random sampling, a harness that previously finished quickly can still take
+minutes after an arithmetic change; run it locally before pushing those.
+
+## 6.5 Deeper property and differential runs
+
+CI runs the suites at their checked-in case counts. Before a change to field,
+curve, pairing or polynomial arithmetic, run the relevant targets directly so
+you can see individual property failures rather than one aggregated test run:
+
+~~~bash
+cargo test -p soroban-zk-core --test proptest_fr
+cargo test -p soroban-zk-core --test proptest_fq
+cargo test -p soroban-zk-core --test proptest_plonk_gate
+cargo test -p soroban-zk-core --test differential_ark
+cargo test -p soroban-zk-core --test proptest_boundary
+~~~
+
+All of these must pass with zero failures and zero warnings before the PR
+checklist can be honestly checked off.
 
 ---
 
@@ -351,9 +475,11 @@ layers before merge:
 
 | Layer | Purpose | Command |
 |-------|---------|---------|
-| `proptest` | Verifies algebraic invariants across randomized inputs | `cargo test --lib proptest` |
-| Differential testing | Verifies outputs match an independent reference implementation | `cargo test --lib differential --features differential-testing` |
+| `proptest` | Verifies algebraic invariants across randomized inputs | `cargo test -p soroban-zk-core --test proptest_fr --test proptest_fq` |
+| Differential testing | Verifies outputs match an independent reference implementation | `cargo test -p soroban-zk-core --test differential_ark` |
 | Regression corpus | Locks in previously discovered failing cases | Part of the standard `cargo test` run |
+| Miri | Catches undefined behaviour in `unsafe` pointer code | `cargo +nightly miri test -p soroban-zk-core --lib` |
+| Kani | Proves field-arithmetic invariants exhaustively | `cargo kani -p soroban-zk-core` |
 
 Property tests catch internal inconsistency. Differential tests catch
 correctness relative to an external source of truth. Neither is a
