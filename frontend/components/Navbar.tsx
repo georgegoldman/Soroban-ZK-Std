@@ -80,6 +80,14 @@ export function Navbar({ onToggleSidebar }: NavbarProps) {
 
         {/* Right: Actions */}
         <div className="flex items-center gap-2">
+          {/* Playground Link */}
+          <Link
+            href="/tools/playground"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-black dark:bg-white text-white dark:text-black hover:opacity-90 transition-opacity duration-150"
+          >
+            <span>Playground</span>
+          </Link>
+
           {/* Version Selector */}
           <div className="hidden sm:block mr-2">
             <VersionSelector />
