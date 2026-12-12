@@ -51,9 +51,9 @@ pub use merkle_tree::{
 pub use pairing::{pairing_check, G2Affine};
 pub use plonk_kzg::{verify_plonk_kzg, verify_plonk_kzg_batch};
 pub use vk::{
-    clear_proof_context, clear_vk, load_vk, save_vk, set_proof_context, vk_from_bytes, vk_to_bytes,
-    OwnedVerifyingKey, VerificationContext, VkMeta, VkStorageKey, G1_GENERATOR, G2_GENERATOR,
-    VK_CHUNK_SIZE,
+    clear_proof_context, clear_vk, clear_vk_for_circuit, load_vk, load_vk_for_circuit, save_vk,
+    save_vk_for_circuit, set_proof_context, vk_from_bytes, vk_to_bytes, OwnedVerifyingKey,
+    VerificationContext, VkMeta, VkStorageKey, G1_GENERATOR, G2_GENERATOR, VK_CHUNK_SIZE,
 };
 
 pub use rescue_prime::{
@@ -68,7 +68,7 @@ pub use zkvm::{
 use ethnum::u256 as eth_u256;
 use soroban_sdk::{contracterror, Env, U256};
 #[cfg(feature = "contract")]
-use soroban_sdk::{Address, Bytes, Vec};
+use soroban_sdk::{Address, Bytes, Symbol, Vec};
 use soroban_zk_core::{Bn254, Fr, SafeFrom, ZkError};
 
 /// Validates a Soroban U256 as a BN254 scalar.
@@ -258,6 +258,24 @@ impl ZkContract {
         Ok(())
     }
 
+    /// Persists a verification key for a named circuit (serialized via
+    /// [`vk::vk_to_bytes`]) to `StorageType::Persistent`, chunked if necessary.
+    ///
+    /// **Safety:** the caller must authorize before the circuit's key is set
+    /// or rotated, so a hostile key swap is impossible without the admin's
+    /// signature.
+    pub fn set_circuit_vk(
+        env: Env,
+        admin: Address,
+        circuit_id: Symbol,
+        vk_bytes: Bytes,
+    ) -> Result<(), ZkContractError> {
+        admin.require_auth();
+        let owned = vk::vk_from_bytes(&env, &vk_bytes).map_err(ZkContractError::from)?;
+        let vk = owned.as_vk();
+        vk::save_vk_for_circuit(&env, circuit_id, &vk).map_err(ZkContractError::from)
+    }
+
     /// Loads the stored verification key, verifies a Groth16 proof against it,
     /// Verifies a zero-knowledge proof with comprehensive structured event emission.
     ///
@@ -290,161 +308,196 @@ impl ZkContract {
         public_inputs: Vec<U256>,
         anti_replay: bool,
     ) -> Result<bool, ZkContractError> {
-        use crate::events::{
-            publish_verification_event, ZkFailureContext, ZkVerificationEvent, ZkVerificationStage,
+        verify_proof_with_vk(&env, None, proof_bytes, public_inputs, anti_replay)
+    }
+
+    /// Loads the circuit-namespaced verification key for `circuit_id` and
+    /// verifies a Groth16 proof against it, with the same structured event
+    /// emission, temporary-context cleanup, and optional anti-replay protection
+    /// as [`Self::verify_proof`].
+    pub fn verify_circuit_proof(
+        env: Env,
+        circuit_id: Symbol,
+        proof_bytes: Bytes,
+        public_inputs: Vec<U256>,
+        anti_replay: bool,
+    ) -> Result<bool, ZkContractError> {
+        verify_proof_with_vk(
+            &env,
+            Some(circuit_id),
+            proof_bytes,
+            public_inputs,
+            anti_replay,
+        )
+    }
+}
+
+#[cfg(feature = "contract")]
+fn verify_proof_with_vk(
+    env: &Env,
+    circuit_id: Option<Symbol>,
+    proof_bytes: Bytes,
+    public_inputs: Vec<U256>,
+    anti_replay: bool,
+) -> Result<bool, ZkContractError> {
+    use crate::events::{
+        publish_verification_event, ZkFailureContext, ZkVerificationEvent, ZkVerificationStage,
+    };
+
+    let proof_length = proof_bytes.len();
+    let public_inputs_count = public_inputs.len();
+    let proof_system = "groth16";
+
+    // ── Anti-replay check (fast-path: reject before expensive pairing) ──
+    if anti_replay {
+        let inputs_buf = nullifier::inputs_to_bytes(env, &public_inputs);
+        let nstore = nullifier::NullifierStore::new(env);
+
+        if nstore.is_spent(env, &proof_bytes, &inputs_buf) {
+            let error = ZkContractError::ReplayDetected;
+            let event = ZkVerificationEvent::failure(
+                env,
+                proof_system,
+                public_inputs_count,
+                proof_length,
+                anti_replay,
+                &error,
+                ZkVerificationStage::AntiReplayCheck,
+                Some(ZkFailureContext::with_info(env, "Proof already verified")),
+            );
+            publish_verification_event(env, event);
+            return Err(error);
+        }
+    }
+
+    let result: Result<bool, ZkError> = (|| {
+        let owned = match circuit_id {
+            Some(id) => vk::load_vk_for_circuit(env, id),
+            None => vk::load_vk(env),
+        }
+        .inspect_err(|&e| {
+            let event = ZkVerificationEvent::failure(
+                env,
+                proof_system,
+                public_inputs_count,
+                proof_length,
+                anti_replay,
+                &ZkContractError::from(e),
+                ZkVerificationStage::VerifyingKeyLoad,
+                Some(ZkFailureContext::with_info(env, "VK not found in storage")),
+            );
+            publish_verification_event(env, event);
+        })?;
+
+        let vk = owned.as_vk();
+        // RAII guard: the proof-context flag is cleared when `_ctx` drops,
+        // on success, on any `?` early return, and on the error paths below.
+        let _ctx = vk::VerificationContext::begin(env, &proof_bytes);
+
+        // A Groth16 proof is exactly 256 bytes; copy it into a stack buffer
+        // instead of collecting into a heap `Vec`.
+        let mut proof_buf = [0u8; 256];
+        let proof = if proof_bytes.len() as usize == proof_buf.len() {
+            proof_bytes.copy_into_slice(&mut proof_buf);
+            Groth16Proof::from_bytes(&proof_buf)
+        } else {
+            Err(ZkError::DeserializationError)
         };
+        let proof = proof.inspect_err(|&e| {
+            let event = ZkVerificationEvent::failure(
+                env,
+                proof_system,
+                public_inputs_count,
+                proof_length,
+                anti_replay,
+                &ZkContractError::from(e),
+                ZkVerificationStage::ProofDeserialization,
+                Some(ZkFailureContext::with_info(
+                    env,
+                    "Invalid proof encoding or curve points",
+                )),
+            );
+            publish_verification_event(env, event);
+        })?;
 
-        let proof_length = proof_bytes.len();
-        let public_inputs_count = public_inputs.len();
-        let proof_system = "groth16";
+        let mut inputs: alloc::vec::Vec<eth_u256> =
+            alloc::vec::Vec::with_capacity(public_inputs.len() as usize);
 
-        // ── Anti-replay check (fast-path: reject before expensive pairing) ──
-        if anti_replay {
-            let inputs_buf = nullifier::inputs_to_bytes(&env, &public_inputs);
-            let nstore = nullifier::NullifierStore::new(&env);
+        for (index, input) in public_inputs.iter().enumerate() {
+            let mut buf = [0u8; 32];
+            input.to_be_bytes().copy_into_slice(&mut buf);
+            let eth_input = eth_u256::from_be_bytes(buf);
 
-            if nstore.is_spent(&env, &proof_bytes, &inputs_buf) {
-                let error = ZkContractError::ReplayDetected;
+            if !Bn254::is_valid_scalar(eth_input) {
                 let event = ZkVerificationEvent::failure(
-                    &env,
+                    env,
                     proof_system,
                     public_inputs_count,
                     proof_length,
                     anti_replay,
-                    &error,
-                    ZkVerificationStage::AntiReplayCheck,
-                    Some(ZkFailureContext::with_info(&env, "Proof already verified")),
+                    &ZkContractError::InvalidFieldElement,
+                    ZkVerificationStage::PublicInputsValidation,
+                    Some(ZkFailureContext::invalid_input(index as u32)),
                 );
-                publish_verification_event(&env, event);
-                return Err(error);
+                publish_verification_event(env, event);
+                return Err(ZkError::InvalidFieldElement);
             }
+            inputs.push(eth_input);
         }
 
-        let result: Result<bool, ZkError> = (|| {
-            let owned = vk::load_vk(&env).inspect_err(|&e| {
-                let event = ZkVerificationEvent::failure(
-                    &env,
-                    proof_system,
-                    public_inputs_count,
-                    proof_length,
-                    anti_replay,
-                    &ZkContractError::from(e),
-                    ZkVerificationStage::VerifyingKeyLoad,
-                    Some(ZkFailureContext::with_info(&env, "VK not found in storage")),
-                );
-                publish_verification_event(&env, event);
-            })?;
+        groth16_verify(env, &vk, &proof, &inputs)
+    })();
 
-            let vk = owned.as_vk();
-            // RAII guard: the proof-context flag is cleared when `_ctx` drops,
-            // on success, on any `?` early return, and on the error paths below.
-            let _ctx = vk::VerificationContext::begin(&env, &proof_bytes);
+    // ── Handle verification result and emit appropriate events ──
+    match result {
+        Ok(true) => {
+            // Successful verification - record nullifier if enabled
+            if anti_replay {
+                let inputs_buf = nullifier::inputs_to_bytes(env, &public_inputs);
+                let nstore = nullifier::NullifierStore::new(env);
 
-            // A Groth16 proof is exactly 256 bytes; copy it into a stack buffer
-            // instead of collecting into a heap `Vec`.
-            let mut proof_buf = [0u8; 256];
-            let proof = if proof_bytes.len() as usize == proof_buf.len() {
-                proof_bytes.copy_into_slice(&mut proof_buf);
-                Groth16Proof::from_bytes(&proof_buf)
-            } else {
-                Err(ZkError::DeserializationError)
-            };
-            let proof = proof.inspect_err(|&e| {
-                let event = ZkVerificationEvent::failure(
-                    &env,
-                    proof_system,
-                    public_inputs_count,
-                    proof_length,
-                    anti_replay,
-                    &ZkContractError::from(e),
-                    ZkVerificationStage::ProofDeserialization,
-                    Some(ZkFailureContext::with_info(
-                        &env,
-                        "Invalid proof encoding or curve points",
-                    )),
-                );
-                publish_verification_event(&env, event);
-            })?;
-
-            let mut inputs: alloc::vec::Vec<eth_u256> =
-                alloc::vec::Vec::with_capacity(public_inputs.len() as usize);
-
-            for (index, input) in public_inputs.iter().enumerate() {
-                let mut buf = [0u8; 32];
-                input.to_be_bytes().copy_into_slice(&mut buf);
-                let eth_input = eth_u256::from_be_bytes(buf);
-
-                if !Bn254::is_valid_scalar(eth_input) {
+                if nstore.mark_spent(env, &proof_bytes, &inputs_buf).is_err() {
                     let event = ZkVerificationEvent::failure(
-                        &env,
+                        env,
                         proof_system,
                         public_inputs_count,
                         proof_length,
                         anti_replay,
-                        &ZkContractError::InvalidFieldElement,
-                        ZkVerificationStage::PublicInputsValidation,
-                        Some(ZkFailureContext::invalid_input(index as u32)),
+                        &ZkContractError::StorageError,
+                        ZkVerificationStage::NullifierRecording,
+                        Some(ZkFailureContext::with_info(env, "Storage write failed")),
                     );
-                    publish_verification_event(&env, event);
-                    return Err(ZkError::InvalidFieldElement);
+                    publish_verification_event(env, event);
+                    return Err(ZkContractError::StorageError);
                 }
-                inputs.push(eth_input);
             }
 
-            groth16_verify(&env, &vk, &proof, &inputs)
-        })();
-
-        // ── Handle verification result and emit appropriate events ──
-        match result {
-            Ok(true) => {
-                // Successful verification - record nullifier if enabled
-                if anti_replay {
-                    let inputs_buf = nullifier::inputs_to_bytes(&env, &public_inputs);
-                    let nstore = nullifier::NullifierStore::new(&env);
-
-                    if nstore.mark_spent(&env, &proof_bytes, &inputs_buf).is_err() {
-                        let event = ZkVerificationEvent::failure(
-                            &env,
-                            proof_system,
-                            public_inputs_count,
-                            proof_length,
-                            anti_replay,
-                            &ZkContractError::StorageError,
-                            ZkVerificationStage::NullifierRecording,
-                            Some(ZkFailureContext::with_info(&env, "Storage write failed")),
-                        );
-                        publish_verification_event(&env, event);
-                        return Err(ZkContractError::StorageError);
-                    }
-                }
-
-                // Emit success event
-                let event = ZkVerificationEvent::success(
-                    &env,
-                    proof_system,
-                    public_inputs_count,
-                    proof_length,
-                    anti_replay,
-                );
-                publish_verification_event(&env, event);
-                Ok(true)
-            }
-            Ok(false) => {
-                // Pairing check returned false - proof is mathematically invalid
-                let event = ZkVerificationEvent::pairing_failure(
-                    &env,
-                    proof_system,
-                    public_inputs_count,
-                    proof_length,
-                    anti_replay,
-                );
-                publish_verification_event(&env, event);
-                Ok(false)
-            }
-            Err(e) => {
-                // Error already handled and event emitted in the verification chain
-                Err(ZkContractError::from(e))
-            }
+            // Emit success event
+            let event = ZkVerificationEvent::success(
+                env,
+                proof_system,
+                public_inputs_count,
+                proof_length,
+                anti_replay,
+            );
+            publish_verification_event(env, event);
+            Ok(true)
+        }
+        Ok(false) => {
+            // Pairing check returned false - proof is mathematically invalid
+            let event = ZkVerificationEvent::pairing_failure(
+                env,
+                proof_system,
+                public_inputs_count,
+                proof_length,
+                anti_replay,
+            );
+            publish_verification_event(env, event);
+            Ok(false)
+        }
+        Err(e) => {
+            // Error already handled and event emitted in the verification chain
+            Err(ZkContractError::from(e))
         }
     }
 }
@@ -722,6 +775,88 @@ mod tests {
         let inputs = soroban_sdk::vec![&env, U256::from_u128(&env, 1)];
         let result = client.try_verify_proof(&proof, &inputs, &false);
         assert_eq!(result, Err(Ok(ZkContractError::DeserializationError)));
+        env.as_contract(&id, || {
+            assert!(!env.storage().temporary().has(&vk::ProofContextKey::Active));
+        });
+    }
+
+    // ── Multi-circuit contract entry point tests ─────────────────────────────
+
+    #[test]
+    fn set_circuit_vk_and_verify_circuit_proof_isolation_and_errors() {
+        use soroban_sdk::testutils::Address as _;
+        use vk::{OwnedVerifyingKey, G1_GENERATOR, G2_GENERATOR};
+
+        let env = Env::default();
+        env.cost_estimate().budget().reset_unlimited();
+        env.mock_all_auths();
+
+        let id = env.register(ZkContract, ());
+        let client = ZkContractClient::new(&env, &id);
+        let admin = Address::generate(&env);
+
+        let deposit = Symbol::new(&env, "deposit");
+        let transfer = Symbol::new(&env, "transfer_2x2");
+        let withdraw = Symbol::new(&env, "withdraw");
+        let unknown = Symbol::new(&env, "unknown");
+
+        let make_vk_bytes = |ic_len: usize| -> Bytes {
+            let owned = OwnedVerifyingKey {
+                alpha_g1: G1_GENERATOR,
+                beta_g2: G2_GENERATOR,
+                gamma_g2: G2_GENERATOR,
+                delta_g2: G2_GENERATOR,
+                ic: alloc::vec![G1_GENERATOR; ic_len],
+            };
+            vk::vk_to_bytes(&env, &owned.as_vk())
+        };
+
+        // Reject malformed VK bytes in `set_circuit_vk`.
+        let bad_vk = Bytes::from_array(&env, &[0u8; 16]);
+        assert_eq!(
+            client.try_set_circuit_vk(&admin, &deposit, &bad_vk),
+            Err(Ok(ZkContractError::DeserializationError))
+        );
+
+        // Register 3 distinct circuit VKs.
+        client.set_circuit_vk(&admin, &deposit, &make_vk_bytes(2));
+        client.set_circuit_vk(&admin, &transfer, &make_vk_bytes(3));
+        client.set_circuit_vk(&admin, &withdraw, &make_vk_bytes(4));
+
+        // Unregistered circuit fails with StorageError and leaves no temp state.
+        let proof_256 = Bytes::from_array(&env, &[0u8; 256]);
+        let inputs = soroban_sdk::vec![&env, U256::from_u128(&env, 1)];
+        assert_eq!(
+            client.try_verify_circuit_proof(&unknown, &proof_256, &inputs, &false),
+            Err(Ok(ZkContractError::StorageError))
+        );
+        env.as_contract(&id, || {
+            assert!(!env.storage().temporary().has(&vk::ProofContextKey::Active));
+        });
+
+        // Wrong-length proof against a registered circuit fails with
+        // DeserializationError and clears temporary context.
+        let short_proof = Bytes::from_array(&env, &[0xFFu8; 128]);
+        assert_eq!(
+            client.try_verify_circuit_proof(&deposit, &short_proof, &inputs, &false),
+            Err(Ok(ZkContractError::DeserializationError))
+        );
+        env.as_contract(&id, || {
+            assert!(!env.storage().temporary().has(&vk::ProofContextKey::Active));
+        });
+
+        // Out-of-range public input against a registered circuit fails with
+        // InvalidFieldElement and clears temporary context.
+        let mut valid_len_proof = Bytes::new(&env);
+        valid_len_proof.extend_from_array(&pairing::g1_to_bytes(&G1_GENERATOR));
+        valid_len_proof.extend_from_array(&G2_GENERATOR.to_bytes());
+        valid_len_proof.extend_from_array(&pairing::g1_to_bytes(&G1_GENERATOR));
+        let too_big = U256::from_be_bytes(&env, &Bytes::from_array(&env, &[0xFFu8; 32]));
+        let bad_inputs = soroban_sdk::vec![&env, too_big];
+        assert_eq!(
+            client.try_verify_circuit_proof(&transfer, &valid_len_proof, &bad_inputs, &false),
+            Err(Ok(ZkContractError::InvalidFieldElement))
+        );
         env.as_contract(&id, || {
             assert!(!env.storage().temporary().has(&vk::ProofContextKey::Active));
         });
