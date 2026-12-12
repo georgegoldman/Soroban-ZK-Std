@@ -2,6 +2,7 @@
 name = "soroban-zk-macros"
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.100.0" # MSRV — keep in sync with the other publishable crates (CONTRIBUTING.md §8)
 description = "Compile-time SnarkJS verifying-key embedding and zk_verifier contract macros for soroban-zk-std."
 repository = "https://github.com/georgegoldman/Soroban-ZK-Std"
 keywords = ["stellar", "soroban", "zk", "groth16", "snarkjs"]
