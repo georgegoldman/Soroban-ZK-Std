@@ -598,4 +598,61 @@ mod tests {
             ]
         );
     }
+
+    #[test]
+    fn failure_context_invalid_input_preserves_index() {
+        for index in [0, 3, u32::MAX] {
+            let context = ZkFailureContext::invalid_input(index);
+
+            assert_eq!(context.invalid_input_index, Some(index));
+            assert!(context.byte_offset.is_none());
+            assert!(context.invalid_point.is_none());
+            assert!(context.invalid_pair_index.is_none());
+            assert!(context.context_info.is_none());
+        }
+    }
+
+    #[test]
+    fn failure_context_deserialization_error_sets_byte_offset() {
+        let context = ZkFailureContext::deserialization_error(64);
+
+        assert!(context.invalid_input_index.is_none());
+        assert_eq!(context.byte_offset, Some(64));
+        assert!(context.invalid_point.is_none());
+        assert!(context.invalid_pair_index.is_none());
+        assert!(context.context_info.is_none());
+    }
+
+    #[test]
+    fn failure_context_invalid_point_encodes_point_name() {
+        let env = Env::default();
+
+        for point_name in ["A", "B", "C"] {
+            let context = ZkFailureContext::invalid_point(&env, point_name);
+
+            assert!(context.invalid_input_index.is_none());
+            assert!(context.byte_offset.is_none());
+            assert_eq!(
+                context.invalid_point,
+                Some(String::from_str(&env, point_name))
+            );
+            assert!(context.invalid_pair_index.is_none());
+            assert!(context.context_info.is_none());
+        }
+    }
+
+    #[test]
+    fn failure_context_with_info_sets_context_info() {
+        let env = Env::default();
+        let context = ZkFailureContext::with_info(&env, "pairing check failed");
+
+        assert!(context.invalid_input_index.is_none());
+        assert!(context.byte_offset.is_none());
+        assert!(context.invalid_point.is_none());
+        assert!(context.invalid_pair_index.is_none());
+        assert_eq!(
+            context.context_info,
+            Some(String::from_str(&env, "pairing check failed"))
+        );
+    }
 }
