@@ -804,6 +804,35 @@ mod tests {
     }
 
     #[test]
+    fn add_reports_the_carry_out_of_the_top_limb() {
+        let env = env();
+        let field = NonNativeField::from_modulus(foreign_modulus(&env), 64).unwrap();
+        let p = field.modulus.recompose();
+        let radix = eth_u256::ONE << (LIMB_BITS * field.num_limbs);
+        
+        // Two canonical values near p overflow the 3-limb (192-bit) radix.
+        let a_value = p - eth_u256::ONE;
+        let b_value = p - eth_u256::ONE;
+        let a = fp(&env, &field, a_value);
+        let b = fp(&env, &field, b_value);
+        let (sum, carry) = field.add(&env, &a, &b).unwrap();
+
+        assert_eq!(to_eth_v(&carry), eth_u256::ONE);
+        assert_eq!(
+            sum.to_bignum().recompose(),
+            (a_value + b_value) % radix,
+            "sum limbs must contain the low radix-width portion"
+        );
+
+        // A non-overflowing addition must report a zero carry.
+        let small_a = fp(&env, &field, eth_u256::ONE);
+        let small_b = fp(&env, &field, eth_u256::from(2u8));
+        let (small_sum, small_carry) = field.add(&env, &small_a, &small_b).unwrap();
+        assert_eq!(to_eth_v(&small_carry), eth_u256::ZERO);
+        assert_eq!(small_sum.to_bignum().recompose(), eth_u256::from(3u8));
+    }
+
+    #[test]
     fn mul_and_reduce_matches_reference() {
         let env = env();
         let field = NonNativeField::from_modulus(foreign_modulus(&env), 64).unwrap();
