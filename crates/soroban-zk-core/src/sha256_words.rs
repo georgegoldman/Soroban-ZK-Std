@@ -309,6 +309,7 @@ pub fn digest_words_to_bytes(words: &[u32; 8]) -> [u8; 32] {
 mod tests {
     use super::*;
     use crate::Bn254;
+    use proptest::prelude::*;
 
     // ── pack_bytes_to_words ──────────────────────────────────────────────────
 
@@ -399,6 +400,22 @@ mod tests {
         ];
         let recovered = unpack_words_to_bytes(&pack_bytes_to_words(&bytes));
         assert_eq!(recovered, bytes);
+    }
+
+    proptest! {
+        #[test]
+        fn pack_unpack_round_trip_random_bytes(bytes in any::<[u8; 32]>()) {
+            let words = pack_bytes_to_words(&bytes);
+            prop_assert_eq!(unpack_words_to_bytes(&words), bytes);
+            prop_assert_eq!(digest_bytes_to_words(&bytes), words);
+        }
+
+        #[test]
+        fn unpack_pack_round_trip_random_words(words in any::<[u32; 8]>()) {
+            let bytes = unpack_words_to_bytes(&words);
+            prop_assert_eq!(pack_bytes_to_words(&bytes), words);
+            prop_assert_eq!(digest_words_to_bytes(&words), bytes);
+        }
     }
 
     // ── field_to_words ───────────────────────────────────────────────────────
