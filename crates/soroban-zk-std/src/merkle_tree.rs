@@ -761,6 +761,59 @@ mod tests {
     }
 
     #[test]
+    fn root_history_evicts_oldest_after_default_window_across_ledgers() {
+        let e = env();
+        let id = e.register(crate::ZkContract, ());
+        let tree_id = 13;
+
+        let empty_root = e.as_contract(&id, || {
+            IncrementalMerkleTree::<8>::new(&e, tree_id)
+                .unwrap()
+                .current_root()
+                .unwrap()
+        });
+
+        let mut roots = std::vec::Vec::with_capacity(DEFAULT_ROOT_HISTORY_SIZE + 1);
+        for i in 0..=(DEFAULT_ROOT_HISTORY_SIZE as u64) {
+            e.ledger().with_mut(|l| l.sequence_number += 1);
+            let root = e.as_contract(&id, || {
+                let tree = IncrementalMerkleTree::<8>::new(&e, tree_id).unwrap();
+                tree.insert_leaf(&leaf(&e, i)).unwrap();
+                tree.current_root().unwrap()
+            });
+            roots.push(root);
+        }
+
+        // Verify eviction immediately after the (DEFAULT_ROOT_HISTORY_SIZE + 1)-th insert.
+        let assert_window = || {
+            e.as_contract(&id, || {
+                let tree = IncrementalMerkleTree::<8>::new(&e, tree_id).unwrap();
+                assert!(!tree.is_known_root(&empty_root));
+                assert!(
+                    !tree.is_known_root(&roots[0]),
+                    "first inserted root must be evicted after DEFAULT_ROOT_HISTORY_SIZE + 1 inserts"
+                );
+                for (offset, root) in roots[1..].iter().enumerate() {
+                    assert!(
+                        tree.is_known_root(root),
+                        "recent root at offset {offset} must still be accepted"
+                    );
+                }
+                assert_eq!(
+                    tree.state().unwrap().current_root_index as usize,
+                    (DEFAULT_ROOT_HISTORY_SIZE + 1) % DEFAULT_ROOT_HISTORY_SIZE
+                );
+            });
+        };
+
+        assert_window();
+
+        // Advance across ledger boundaries (within TTL) and assert identical behaviour.
+        e.ledger().with_mut(|l| l.sequence_number += 1_000);
+        assert_window();
+    }
+
+    #[test]
     fn is_known_root_rejects_zero_and_unknown_values() {
         let e = env();
         let id = e.register(crate::ZkContract, ());
