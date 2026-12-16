@@ -40,7 +40,8 @@ pub struct ZkVerificationEvent {
     /// Detailed failure information (None if successful)
     pub failure_details: Option<ZkVerificationFailure>,
     
-    /// Additional context about the verification process
+    /// Additional context about the verification process.
+    /// Attacker-influenced values are truncated to 256 bytes (UTF-8 boundary).
     pub context: Option<String>,
 }
 ```

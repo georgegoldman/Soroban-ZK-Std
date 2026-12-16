@@ -246,7 +246,11 @@ impl ZkVerificationEvent {
     }
 
     /// Adds contextual information to the event.
+    ///
+    /// Context is attacker-influenced in some flows, so values longer than
+    /// [`MAX_CONTEXT_LEN`] bytes are truncated to a UTF-8 boundary.
     pub fn with_context(mut self, env: &Env, context: &str) -> Self {
+        let context = truncate_context(context);
         self.context = Some(String::from_str(env, context));
         self
     }
@@ -363,6 +367,21 @@ fn estimate_for_protocol(protocol_tag: &str, public_input_count: u32) -> u64 {
             default_pairing_count(protocol_tag),
         )
     })
+}
+
+/// Maximum length (in bytes) for attacker-influenced context strings.
+/// Longer values are truncated to this limit to bound event size.
+pub const MAX_CONTEXT_LEN: usize = 256;
+
+fn truncate_context(context: &str) -> &str {
+    if context.len() <= MAX_CONTEXT_LEN {
+        return context;
+    }
+    let mut end = MAX_CONTEXT_LEN;
+    while end > 0 && !context.is_char_boundary(end) {
+        end -= 1;
+    }
+    &context[..end]
 }
 
 /// Publishes a ZK verification event to the Soroban event system.
@@ -504,6 +523,33 @@ mod tests {
             event.context,
             Some(String::from_str(&env, "Test verification"))
         );
+    }
+
+    #[test]
+    fn test_event_with_context_empty_and_one_byte() {
+        let env = Env::default();
+        let empty = ZkVerificationEvent::success(&env, "groth16", 1, 256, false).with_context(&env, "");
+        assert_eq!(empty.context, Some(String::from_str(&env, "")));
+
+        let one = ZkVerificationEvent::success(&env, "groth16", 1, 256, false).with_context(&env, "a");
+        assert_eq!(one.context, Some(String::from_str(&env, "a")));
+    }
+
+    #[test]
+    fn test_event_with_context_truncates_4kb_and_publishes() {
+        let env = Env::default();
+        let id = env.register(crate::ZkContract, ());
+        let ctx = "x".repeat(4096);
+        let event = ZkVerificationEvent::success(&env, "groth16", 1, 256, false)
+            .with_context(&env, &ctx);
+
+        let expected = "x".repeat(MAX_CONTEXT_LEN);
+        assert_eq!(event.context, Some(String::from_str(&env, &expected)));
+
+        env.as_contract(&id, || publish_verification_event(&env, event.clone()));
+
+        let events = env.events().all();
+        assert_eq!(events.events().len(), 1);
     }
 
     #[test]
