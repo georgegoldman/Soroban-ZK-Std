@@ -1042,4 +1042,34 @@ mod tests {
         long[0] = 1;
         assert_ne!(hash_to_fq(&short), hash_to_fq(&long));
     }
+
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn sponge_absorb_chunked_matches_single_absorb() {
+        let a = u256::from(1u8);
+        let b = u256::from(2u8);
+        let c = u256::from(3u8);
+
+        let mut one_shot = Poseidon2Sponge::new();
+        one_shot.absorb(&[a, b, c]);
+        let out_one_shot = one_shot.squeeze();
+
+        let mut chunked = Poseidon2Sponge::new();
+        chunked.absorb(&[a]);
+        chunked.absorb(&[b, c]);
+        let out_chunked = chunked.squeeze();
+
+        assert_eq!(out_one_shot, out_chunked);
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn sponge_empty_absorb_matches_new() {
+        let mut with_empty = Poseidon2Sponge::new();
+        with_empty.absorb(&[]);
+        let out_empty = with_empty.squeeze();
+
+        let out_new = Poseidon2Sponge::new().squeeze();
+        assert_eq!(out_empty, out_new);
+    }
 }
