@@ -221,7 +221,35 @@ pub fn inputs_to_bytes(env: &Env, inputs: &soroban_sdk::Vec<soroban_sdk::U256>) 
 mod tests {
     use super::*;
     use crate::ZkContract;
+    use core::cell::RefCell;
     use soroban_sdk::{Bytes, Env, U256};
+
+    #[derive(Default)]
+    struct InMemoryNullifierSet {
+        nullifiers: RefCell<alloc::vec::Vec<BytesN<32>>>,
+    }
+
+    impl NullifierSet for InMemoryNullifierSet {
+        fn is_spent(&self, env: &Env, proof_bytes: &Bytes, inputs_bytes: &Bytes) -> bool {
+            let nullifier = NullifierStore::derive_nullifier(env, proof_bytes, inputs_bytes);
+            self.nullifiers.borrow().contains(&nullifier)
+        }
+
+        fn mark_spent(
+            &self,
+            env: &Env,
+            proof_bytes: &Bytes,
+            inputs_bytes: &Bytes,
+        ) -> Result<(), ZkContractError> {
+            let nullifier = NullifierStore::derive_nullifier(env, proof_bytes, inputs_bytes);
+            let mut nullifiers = self.nullifiers.borrow_mut();
+            if nullifiers.contains(&nullifier) {
+                return Err(ZkContractError::ReplayDetected);
+            }
+            nullifiers.push(nullifier);
+            Ok(())
+        }
+    }
 
     fn env() -> Env {
         let e = Env::default();
@@ -243,6 +271,27 @@ mod tests {
 
     fn dummy_inputs(env: &Env) -> Bytes {
         Bytes::from_array(env, &[0u8; 32])
+    }
+
+    #[test]
+    fn in_memory_nullifier_set_rejects_replays_and_accepts_distinct_nullifiers() {
+        let env = env();
+        let store = InMemoryNullifierSet::default();
+        let proof = dummy_proof(&env);
+        let inputs = dummy_inputs(&env);
+        let distinct_proof = Bytes::from_array(&env, &[9u8; 8]);
+
+        assert!(!store.is_spent(&env, &proof, &inputs));
+        assert_eq!(store.mark_spent(&env, &proof, &inputs), Ok(()));
+        assert!(store.is_spent(&env, &proof, &inputs));
+        assert_eq!(
+            store.mark_spent(&env, &proof, &inputs),
+            Err(ZkContractError::ReplayDetected)
+        );
+
+        assert!(!store.is_spent(&env, &distinct_proof, &inputs));
+        assert_eq!(store.mark_spent(&env, &distinct_proof, &inputs), Ok(()));
+        assert!(store.is_spent(&env, &distinct_proof, &inputs));
     }
 
     // ── NullifierStore unit tests ────────────────────────────────────────────
