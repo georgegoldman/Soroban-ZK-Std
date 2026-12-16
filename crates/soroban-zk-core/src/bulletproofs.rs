@@ -2410,4 +2410,107 @@ mod tests {
         p1.ip_proof.r[IP_ROUNDS - 1] = G_VALUE;
         assert!(!verify_batch(&g, &[p0, p1, p2]));
     }
+
+    // ───────────────────────────────────────────────────────────────────────
+    // Verification purity / determinism tests
+    // ───────────────────────────────────────────────────────────────────────
+
+    /// Verifying a valid proof twice in a row and with fresh verifier objects
+    /// must yield identical `true` outcomes with no hidden state.
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn verify_valid_proof_twice_is_deterministic() {
+        let g = gens();
+        let proof = prove(&g, u256::from(1337u32), u256::from(42u8), &[160u8; 64]).unwrap();
+
+        // Free function: twice in a row with the same generators.
+        let first = verify(&g, &proof);
+        let second = verify(&g, &proof);
+        assert!(first);
+        assert_eq!(first, second);
+
+        // Fresh generators / verifier objects.
+        let fresh_g = Generators::new();
+        let fresh_res = verify(&fresh_g, &proof);
+        assert_eq!(first, fresh_res);
+
+        // Owned BulletproofProof: twice on the same instance and on a fresh one.
+        let bp = BulletproofProof::new(proof, g);
+        let bp_first = bp.verify();
+        let bp_second = bp.verify();
+        let bp_fresh = BulletproofProof::new(proof, fresh_g).verify();
+        assert!(bp_first);
+        assert_eq!(bp_first, bp_second);
+        assert_eq!(bp_first, bp_fresh);
+
+        // Borrowed BulletproofProofRef: twice on the same instance and on a fresh one.
+        let bp_ref = BulletproofProofRef::new(&proof, &g);
+        let ref_first = bp_ref.verify();
+        let ref_second = bp_ref.verify();
+        let ref_fresh = BulletproofProofRef::new(&proof, &fresh_g).verify();
+        assert!(ref_first);
+        assert_eq!(ref_first, ref_second);
+        assert_eq!(ref_first, ref_fresh);
+
+        // BatchVerifyContext: twice on the same context and on a fresh context.
+        let mut ctx = BatchVerifyContext::new();
+        ctx.add(proof).unwrap();
+        let ctx_first = ctx.verify(&g);
+        let ctx_second = ctx.verify(&g);
+        let mut fresh_ctx = BatchVerifyContext::new();
+        fresh_ctx.add(proof).unwrap();
+        let ctx_fresh = fresh_ctx.verify(&fresh_g);
+        assert!(ctx_first);
+        assert_eq!(ctx_first, ctx_second);
+        assert_eq!(ctx_first, ctx_fresh);
+    }
+
+    /// Verifying an invalid proof twice in a row and with fresh verifier objects
+    /// must yield identical `false` outcomes with no hidden state.
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn verify_invalid_proof_twice_is_deterministic() {
+        let g = gens();
+        let mut bad_proof = prove(&g, u256::from(1337u32), u256::from(42u8), &[161u8; 64]).unwrap();
+        bad_proof.t_hat = f_add(bad_proof.t_hat, u256::from(1u8));
+
+        // Free function: twice in a row and with fresh generators.
+        let first = verify(&g, &bad_proof);
+        let second = verify(&g, &bad_proof);
+        let fresh_g = Generators::new();
+        let fresh_res = verify(&fresh_g, &bad_proof);
+        assert!(!first);
+        assert_eq!(first, second);
+        assert_eq!(first, fresh_res);
+
+        // Owned BulletproofProof: twice on the same instance and on a fresh one.
+        let bp = BulletproofProof::new(bad_proof, g);
+        let bp_first = bp.verify();
+        let bp_second = bp.verify();
+        let bp_fresh = BulletproofProof::new(bad_proof, fresh_g).verify();
+        assert!(!bp_first);
+        assert_eq!(bp_first, bp_second);
+        assert_eq!(bp_first, bp_fresh);
+
+        // Borrowed BulletproofProofRef: twice on the same instance and on a fresh one.
+        let bp_ref = BulletproofProofRef::new(&bad_proof, &g);
+        let ref_first = bp_ref.verify();
+        let ref_second = bp_ref.verify();
+        let ref_fresh = BulletproofProofRef::new(&bad_proof, &fresh_g).verify();
+        assert!(!ref_first);
+        assert_eq!(ref_first, ref_second);
+        assert_eq!(ref_first, ref_fresh);
+
+        // BatchVerifyContext: twice on the same context and on a fresh context.
+        let mut ctx = BatchVerifyContext::new();
+        ctx.add(bad_proof).unwrap();
+        let ctx_first = ctx.verify(&g);
+        let ctx_second = ctx.verify(&g);
+        let mut fresh_ctx = BatchVerifyContext::new();
+        fresh_ctx.add(bad_proof).unwrap();
+        let ctx_fresh = fresh_ctx.verify(&fresh_g);
+        assert!(!ctx_first);
+        assert_eq!(ctx_first, ctx_second);
+        assert_eq!(ctx_first, ctx_fresh);
+    }
 }
