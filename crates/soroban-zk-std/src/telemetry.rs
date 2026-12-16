@@ -259,7 +259,7 @@ mod tests {
     }
 
     #[test]
-    fn all_proof_types_have_positive_base_overhead() {
+    fn all_proof_types_have_nonzero_base_cost_and_monotonic_estimates() {
         let types = [
             ProofType::Groth16,
             ProofType::Halo2,
@@ -268,8 +268,20 @@ mod tests {
             ProofType::Bulletproofs,
         ];
         for pt in types {
-            let cost = estimate_cycle_cost(pt, 0, 0);
-            assert!(cost > 0, "{:?} base overhead must be > 0", pt);
+            let mut previous_cost = estimate_cycle_cost(pt, 0, 0);
+            assert!(previous_cost > 0, "{:?} base cost must be > 0", pt);
+
+            for input_count in 1..=32 {
+                let cost = estimate_cycle_cost(pt, input_count, 0);
+                assert!(
+                    cost >= previous_cost,
+                    "{:?} estimate decreased from {} to {} inputs",
+                    pt,
+                    input_count - 1,
+                    input_count
+                );
+                previous_cost = cost;
+            }
         }
     }
 
