@@ -14,6 +14,8 @@ pub mod poseidon2;
 pub mod stark;
 pub use gadgets::hash::rescue_prime;
 pub mod telemetry;
+/// Noir / Barretenberg UltraHonk proof parser and verifier (Issue #574).
+pub mod ultrahonk;
 pub mod vk;
 
 #[cfg(feature = "contract")]
@@ -27,6 +29,12 @@ pub use groth16::{groth16_verify, Groth16Proof, Groth16VerifyingKey};
 pub use halo2::{Halo2StorageKey, LookupTable, PermutationKey};
 pub use pairing::{pairing_check, G2Affine};
 pub use plonk_kzg::{verify_plonk_kzg, verify_plonk_kzg_batch};
+pub use ultrahonk::{
+    generate_ultrahonk_challenges, parse_proof, parse_verification_key, verify_shplemini,
+    verify_ultrahonk, verify_ultrahonk_sumcheck, verify_ultrahonk_with_hash, UltraHonkChallenges,
+    UltraHonkHash, UltraHonkProof, UltraHonkVerificationKey, ULTRAHONK_PROOF_BYTES,
+    ULTRAHONK_VK_BYTES,
+};
 pub use vk::{
     clear_proof_context, clear_vk, load_vk, save_vk, set_proof_context, vk_from_bytes, vk_to_bytes,
     OwnedVerifyingKey, VerificationContext, VkMeta, VkStorageKey, G1_GENERATOR, G2_GENERATOR,
