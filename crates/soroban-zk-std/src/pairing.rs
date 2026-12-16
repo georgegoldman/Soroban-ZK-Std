@@ -1,65 +1,7 @@
 use ethnum::u256;
 use soroban_zk_core::{Bn254, G1Affine};
+pub use soroban_zk_core::G2Affine;
 
-/// A BN254 G2 point in affine coordinates (X, Y).
-/// Coordinates are elements of the degree-2 extension field Fq²,
-/// represented as `a + b*u`, where `0` is the real part and `1` is the imaginary part.
-#[derive(Debug, Copy, Clone, PartialEq, Eq)]
-pub struct G2Affine {
-    pub x: (u256, u256),
-    pub y: (u256, u256),
-}
-
-impl G2Affine {
-    /// Serializes the G2 point into a 128-byte array according to CAP-0074 §3.2 / EIP-197.
-    ///
-    /// ## Byte Layout
-    /// The 128 bytes are structured as:
-    /// - Bytes 0..32:   `x.1` (X imaginary / c1)
-    /// - Bytes 32..64:  `x.0` (X real / c0)
-    /// - Bytes 64..96:  `y.1` (Y imaginary / c1)
-    /// - Bytes 96..128: `y.0` (Y real / c0)
-    ///
-    /// All 32-byte chunks are encoded in Big-Endian format.
-    pub fn to_bytes(&self) -> [u8; 128] {
-        let mut bytes = [0u8; 128];
-        // EIP-197 / CAP-0074: c1 (imaginary) precedes c0 (real)
-        bytes[0..32].copy_from_slice(&self.x.1.to_be_bytes()); // X c1
-        bytes[32..64].copy_from_slice(&self.x.0.to_be_bytes()); // X c0
-        bytes[64..96].copy_from_slice(&self.y.1.to_be_bytes()); // Y c1
-        bytes[96..128].copy_from_slice(&self.y.0.to_be_bytes()); // Y c0
-        bytes
-    }
-
-    pub fn generator() -> Self {
-        Self {
-            x: (
-                u256::from_str_radix(
-                    "1800deef121f1e76426a00665e5c4479674322d4f75edadd46debd5cd992f6ed",
-                    16,
-                )
-                .unwrap(),
-                u256::from_str_radix(
-                    "198e9393920d483a7260bfb731fb5d25f1aa493335a9e71297e485b7aef312c2",
-                    16,
-                )
-                .unwrap(),
-            ),
-            y: (
-                u256::from_str_radix(
-                    "12c85ea5db8c6deb4aab71808dcb408fe3d1e7690c43d37b4ce6cc0166fa7daa",
-                    16,
-                )
-                .unwrap(),
-                u256::from_str_radix(
-                    "090689d0585ff075ec9e99ad690c3395bc4b313370b38ef355acdadcd122975b",
-                    16,
-                )
-                .unwrap(),
-            ),
-        }
-    }
-}
 /// Serializes a G1Affine point into a 64-byte array.
 ///
 /// ## Byte Layout
@@ -249,4 +191,88 @@ mod tests {
             "pairing_check should reject (0, 0) as invalid G2 point"
         );
     }
+
+    fn ark_fq_to_u256(value: ark_bn254::Fq) -> u256 {
+        use ark_ff::BigInteger;
+
+        let encoded = value.into_bigint().to_bytes_be();
+        let mut bytes = [0u8; 32];
+        bytes[32 - encoded.len()..].copy_from_slice(&encoded);
+        u256::from_be_bytes(bytes)
+    }
+
+    #[test]
+    fn g2_compressed_matches_arkworks_generator_and_infinity() {
+        use ark_bn254::G2Affine as ArkG2Affine;
+        use ark_ec::AffineRepr;
+        use ark_ff::Zero;
+        use ark_serialize::{CanonicalDeserialize, CanonicalSerialize};
+
+        let ark = ArkG2Affine::generator();
+        let local = G2Affine {
+            x: (ark_fq_to_u256(ark.x.c0), ark_fq_to_u256(ark.x.c1)),
+            y: (ark_fq_to_u256(ark.y.c0), ark_fq_to_u256(ark.y.c1)),
+        };
+        let mut expected = Vec::new();
+        ark.serialize_compressed(&mut expected).unwrap();
+        assert_eq!(local.to_compressed_bytes().as_slice(), expected.as_slice());
+        assert_eq!(
+            ArkG2Affine::deserialize_compressed(expected.as_slice()).unwrap(),
+            ark
+        );
+        let decoded = G2Affine::from_compressed_bytes(&local.to_compressed_bytes()).unwrap();
+        assert_eq!(decoded, local);
+
+        let negative_ark = -ark;
+        let negative_local = G2Affine {
+            x: local.x,
+            y: (
+                Bn254::sub_fq(u256::from(0u8), local.y.0),
+                Bn254::sub_fq(u256::from(0u8), local.y.1),
+            ),
+        };
+        let mut negative_expected = Vec::new();
+        negative_ark
+            .serialize_compressed(&mut negative_expected)
+            .unwrap();
+        assert_eq!(
+            negative_local.to_compressed_bytes().as_slice(),
+            negative_expected.as_slice()
+        );
+        assert_eq!(
+            G2Affine::from_compressed_bytes(&negative_local.to_compressed_bytes()),
+            Ok(negative_local)
+        );
+
+        let mut infinity = Vec::new();
+        ArkG2Affine::zero()
+            .serialize_compressed(&mut infinity)
+            .unwrap();
+        let local_infinity = G2Affine {
+            x: (u256::from(0u8), u256::from(0u8)),
+            y: (u256::from(0u8), u256::from(0u8)),
+        };
+        assert_eq!(
+            local_infinity.to_compressed_bytes().as_slice(),
+            infinity.as_slice()
+        );
+        assert!(
+            ArkG2Affine::deserialize_compressed(infinity.as_slice())
+                .unwrap()
+                .is_zero()
+        );
+        assert_eq!(
+            G2Affine::from_compressed_bytes(&local_infinity.to_compressed_bytes()),
+            Ok(local_infinity)
+        );
+    }
+
+    #[test]
+    fn g2_compressed_rejects_noncanonical_and_reserved_flags() {
+        assert!(G2Affine::from_compressed_bytes(&[0xff; 64]).is_err());
+        let mut reserved = [0u8; 64];
+        reserved[63] = 0xc0;
+        assert!(G2Affine::from_compressed_bytes(&reserved).is_err());
+    }
+
 }
