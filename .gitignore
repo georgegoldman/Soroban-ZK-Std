@@ -41,6 +41,11 @@ tree.txt
 issues.txt
 frontend/public/rss.xml
 
+# Local scratch / notes
+/*.txt
+/dump_g2/
+/dyces.fun
+
 # Logs
 *.log
 npm-debug.log*
