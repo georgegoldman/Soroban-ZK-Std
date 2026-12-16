@@ -50,6 +50,11 @@ name = "bulletproofs_vs_groth16"
 harness = false
 required-features = ["prover"]
 
+# PLONK batch verification benchmark (Issue #427).
+[[bench]]
+name = "plonk_batch"
+harness = false
+
 [[test]]
 name = "bulletproofs_stack"
 required-features = ["prover"]
