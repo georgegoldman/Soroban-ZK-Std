@@ -932,14 +932,6 @@ impl G1Projective {
 
     /// Converts the projective point back to affine coordinates.
     pub fn to_affine(&self) -> G1Affine {
-        // Handle the point at infinity
-        if self.z == u256::from(0u8) {
-            return G1Affine {
-                x: u256::from(0u8),
-                y: u256::from(0u8),
-            };
-        }
-
         // Z^-1
         let z_inv = Bn254::invert_fq(self.z);
         // Z^-2
@@ -1143,24 +1135,46 @@ fn from_limbs(l: &Limbs) -> u256 {
 type Limbs5 = [u64; 5];
 
 #[inline(always)]
-fn limbs5_ge(a: &Limbs5, b: &Limbs5) -> bool {
-    for i in (0..5).rev() {
-        if a[i] != b[i] {
-            return a[i] > b[i];
-        }
+fn limbs5_sub(a: &Limbs5, b: &Limbs5) -> (Limbs5, u64) {
+    let mut out = [0u64; 5];
+    let mut borrow = 0u64;
+    for i in 0..5 {
+        let (first, b1) = a[i].overflowing_sub(b[i]);
+        let (value, b2) = first.overflowing_sub(borrow);
+        out[i] = value;
+        borrow = (b1 as u64) | (b2 as u64);
     }
-    false
+    (out, borrow)
 }
 
 #[inline(always)]
-fn limbs5_sub_assign(a: &mut Limbs5, b: &Limbs5) {
-    let mut borrow: u128 = 0;
+fn ct_select_u64(choice: u64, a: u64, b: u64) -> u64 {
+    let choice = core::hint::black_box(choice);
+    let mask = 0u64.wrapping_sub(choice);
+    (a & mask) | (b & !mask)
+}
+
+#[inline(always)]
+fn ct_select_limbs5(choice: u64, a: Limbs5, b: Limbs5) -> Limbs5 {
+    let mut out = [0u64; 5];
     for i in 0..5 {
-        let (r, bo) = a[i].overflowing_sub(b[i]);
-        let (r2, bo2) = r.overflowing_sub(borrow as u64);
-        a[i] = r2;
-        borrow = if bo || bo2 { 1 } else { 0 };
+        out[i] = ct_select_u64(choice, a[i], b[i]);
     }
+    out
+}
+
+#[inline(always)]
+fn ct_eq_u256(a: u256, b: u256) -> u64 {
+    let difference = a ^ b;
+    let nonzero = difference | u256::from(0u8).wrapping_sub(difference);
+    ((nonzero >> 255u32).as_u128() as u64) ^ 1
+}
+
+#[inline(always)]
+fn ct_select_u256(choice: u64, a: u256, b: u256) -> u256 {
+    let choice = core::hint::black_box(choice);
+    let mask = u256::from(0u8).wrapping_sub(u256::from(choice));
+    (a & mask) | (b & !mask)
 }
 
 /// Constant-time SOS (Separated Operand Scanning) Montgomery multiplication.
@@ -1182,13 +1196,11 @@ fn montgomery_mul(a: Limbs, b: Limbs, n: Limbs, n0inv: u64) -> Limbs {
             carry = prod >> 64;
         }
         // propagate the carry into the high limbs
-        let mut idx = i + 4;
         let mut c = carry;
-        while c > 0 {
-            let s = (t[idx] as u128) + c;
-            t[idx] = s as u64;
+        for limb in t.iter_mut().skip(i + 4) {
+            let s = (*limb as u128) + c;
+            *limb = s as u64;
             c = s >> 64;
-            idx += 1;
         }
 
         // m = (t[i] * n0inv) mod 2⁶⁴ — cancels the low word when we add m·N.
@@ -1202,23 +1214,20 @@ fn montgomery_mul(a: Limbs, b: Limbs, n: Limbs, n0inv: u64) -> Limbs {
             t[i + j] = prod as u64;
             carry = prod >> 64;
         }
-        let mut idx = i + 4;
         let mut c = carry;
-        while c > 0 {
-            let s = (t[idx] as u128) + c;
-            t[idx] = s as u64;
+        for limb in t.iter_mut().skip(i + 4) {
+            let s = (*limb as u128) + c;
+            *limb = s as u64;
             c = s >> 64;
-            idx += 1;
         }
     }
 
-    // The result is the high 256 bits (t[4..8]); it is < 2N, so at most a few
-    // conditional subtractions of N leave it in [0, N).
+    // The REDC result is less than 2N for canonical inputs, so one subtraction
+    // and a branchless select produce the canonical residue.
     let mut r: Limbs5 = [t[4], t[5], t[6], t[7], t[8]];
     let n5: Limbs5 = [n[0], n[1], n[2], n[3], 0];
-    while limbs5_ge(&r, &n5) {
-        limbs5_sub_assign(&mut r, &n5);
-    }
+    let (difference, borrow) = limbs5_sub(&r, &n5);
+    r = ct_select_limbs5(borrow ^ 1, difference, r);
     [r[0], r[1], r[2], r[3]]
 }
 
@@ -1234,21 +1243,29 @@ impl Montgomery {
         Self { n, n0inv, r2 }
     }
 
-    /// `a·R mod N` (move `a` into Montgomery form). Assumes `a < N`.
+    /// `a·R mod N` (move `a` into Montgomery form), with fixed-time reduction.
     #[inline(always)]
     fn to_montgomery(&self, a: u256) -> u256 {
-        from_limbs(&montgomery_mul(to_limbs(a), self.r2, self.n, self.n0inv))
+        let modulus = from_limbs(&self.n);
+        let reduced = Bn254::reduce_mod_ct(a, modulus);
+        from_limbs(&montgomery_mul(
+            to_limbs(reduced),
+            self.r2,
+            self.n,
+            self.n0inv,
+        ))
     }
 
-    /// `a·R⁻¹ mod N` (move `a` out of Montgomery form). Assumes `a < N`.
+    /// `a·R⁻¹ mod N` (move `a` out of Montgomery form), with fixed-time reduction.
     #[inline(always)]
     #[allow(clippy::wrong_self_convention)]
     fn from_montgomery(&self, a: u256) -> u256 {
         let one = [1u64, 0, 0, 0];
-        from_limbs(&montgomery_mul(to_limbs(a), one, self.n, self.n0inv))
+        let reduced = Bn254::reduce_mod_ct(a, from_limbs(&self.n));
+        from_limbs(&montgomery_mul(to_limbs(reduced), one, self.n, self.n0inv))
     }
 
-    /// `a·b mod N`, computed entirely via Montgomery reduction. Assumes `a, b < N`.
+    /// `a·b mod N`, computed entirely via Montgomery reduction. Assumes canonical inputs.
     #[inline(always)]
     fn mul_mod(&self, a: u256, b: u256) -> u256 {
         // a*R and b*R (Montgomery form)
@@ -1373,6 +1390,7 @@ impl Bn254 {
         // need_reduce = true iff sum overflowed u256, OR sum >= modulus
         // (sum >= modulus  <=>  sum.overflowing_sub(modulus) does NOT underflow)
         let need_reduce = overflow | !no_underflow;
+        let need_reduce = core::hint::black_box(need_reduce);
         let mask = u256::from(0u8).wrapping_sub(u256::from(need_reduce as u8));
         (mask & reduced) | (!mask & sum)
     }
@@ -1396,14 +1414,25 @@ impl Bn254 {
     /// reduction paths are now always computed, and the result is selected
     /// via a branchless mask.
     #[inline(always)]
+    fn reduce_mod_ct(value: u256, modulus: u256) -> u256 {
+        let mut remainder = u256::from(0u8);
+        for i in (0u32..256).rev() {
+            remainder = (remainder << 1u32) | ((value >> i) & u256::from(1u8));
+            let (difference, underflow) = remainder.overflowing_sub(modulus);
+            remainder = ct_select_u256((!underflow) as u64, difference, remainder);
+        }
+        remainder
+    }
+
+    #[inline(always)]
     fn mul_mod(a: u256, b: u256, modulus: u256) -> u256 {
-        let a = a % modulus;
-        let b = b % modulus;
         if modulus == Self::FR_MODULUS {
             FR_MONT.mul_mod(a, b)
         } else if modulus == Self::FQ_MODULUS {
             FQ_MONT.mul_mod(a, b)
         } else {
+            let a = a % modulus;
+            let b = b % modulus;
             Self::mul_mod_naive(a, b, modulus)
         }
     }
@@ -1454,14 +1483,18 @@ impl Bn254 {
     }
 
     #[inline(always)]
-    fn pow_mod(mut base: u256, mut exp: u256, modulus: u256) -> u256 {
+    fn pow_mod(base: u256, exp: u256, modulus: u256) -> u256 {
+        let base = if modulus == Self::FR_MODULUS || modulus == Self::FQ_MODULUS {
+            Self::reduce_mod_ct(base, modulus)
+        } else {
+            base % modulus
+        };
         let mut res = u256::from(1u8);
-        while exp > 0 {
-            if exp & u256::from(1u8) != u256::from(0u8) {
-                res = Self::mul_mod(res, base, modulus);
-            }
-            base = Self::mul_mod(base, base, modulus);
-            exp >>= 1;
+        for i in (0u32..256).rev() {
+            let squared = Self::mul_mod(res, res, modulus);
+            let multiplied = Self::mul_mod(squared, base, modulus);
+            let bit = ((exp >> i) & u256::from(1u8)).as_u128() as u64;
+            res = ct_select_u256(bit, multiplied, squared);
         }
         res
     }
@@ -1489,9 +1522,6 @@ impl Bn254 {
         Self::pow_mod(base, exp, Self::FR_MODULUS)
     }
     pub fn invert(a: u256) -> u256 {
-        if a == 0 {
-            return u256::from(0u8);
-        }
         let exponent = Self::FR_MODULUS - u256::from(2u8);
         Self::pow(a, exponent)
     }
@@ -1506,15 +1536,15 @@ impl Bn254 {
     /// operations but is still a plain `u256` in `[0, r)`, so it can be used
     /// with any existing field routine (e.g. stored in a struct).
     pub fn to_montgomery(a: u256) -> u256 {
-        FR_MONT.to_montgomery(a % Self::FR_MODULUS)
+        FR_MONT.to_montgomery(a)
     }
 
     /// Moves `a` out of Montgomery form: returns `a·R⁻¹ mod r`.
     ///
     /// Inverse of [`Self::to_montgomery`]. Inputs must be `< r`; values `>= r`
-    /// are reduced first.
+    /// are reduced with a fixed 256-step schedule.
     pub fn from_montgomery(a: u256) -> u256 {
-        FR_MONT.from_montgomery(a % Self::FR_MODULUS)
+        FR_MONT.from_montgomery(a)
     }
 
     /// Reference modular multiplication over `FR_MODULUS`, kept public so the
@@ -1530,12 +1560,12 @@ impl Bn254 {
 
     /// Moves `a` into Montgomery form over `FQ_MODULUS`: `a·R mod q`.
     pub fn to_montgomery_fq(a: u256) -> u256 {
-        FQ_MONT.to_montgomery(a % Self::FQ_MODULUS)
+        FQ_MONT.to_montgomery(a)
     }
 
     /// Moves `a` out of Montgomery form over `FQ_MODULUS`: `a·R⁻¹ mod q`.
     pub fn from_montgomery_fq(a: u256) -> u256 {
-        FQ_MONT.from_montgomery(a % Self::FQ_MODULUS)
+        FQ_MONT.from_montgomery(a)
     }
 
     pub fn mul_fq(a: u256, b: u256) -> u256 {
@@ -1555,9 +1585,6 @@ impl Bn254 {
         res.wrapping_add(mask & Self::FQ_MODULUS)
     }
     pub fn invert_fq(a: u256) -> u256 {
-        if a == 0 {
-            return u256::from(0u8);
-        }
         let exponent = Self::FQ_MODULUS - u256::from(2u8);
         Self::pow_mod(a, exponent, Self::FQ_MODULUS)
     }
@@ -1909,34 +1936,28 @@ impl Bn254 {
     }
 
     pub fn g1_scalar_mul(point: G1Projective, scalar: u256) -> G1Projective {
-        // Reduce the scalar into [0, r) before processing. Raw u256 values ≥ r
-        // are mathematically equivalent to their reduced form but cause the
-        // double-and-add loop (0..254) to silently skip high bits, producing a
-        // wrong result. The modular reduction makes the behaviour correct for
-        // all callers without requiring them to pre-reduce the input.
-        let scalar = scalar % Self::FR_MODULUS;
+        Self::g1_scalar_mul_ct(point, scalar)
+    }
 
-        if scalar == 0 {
-            return G1Projective::identity();
+    /// Fixed-schedule G1 multiplication for secret scalars.
+    ///
+    /// Uses 256 rounds of Jacobian doubling, addition, and masked selection;
+    /// point exceptional cases are selected without scalar-dependent branches.
+    pub fn g1_scalar_mul_ct(point: G1Projective, scalar: u256) -> G1Projective {
+        // Process every input bit in a Montgomery ladder. For valid G1 points,
+        // whose group order is r, processing the unreduced 256-bit value is
+        // equivalent to reduction modulo r without secret-dependent division.
+        let mut r0 = G1Projective::identity();
+        let mut r1 = point;
+        for i in (0u32..256).rev() {
+            let sum = r0.add(&r1);
+            let doubled0 = r0.double();
+            let doubled1 = r1.double();
+            let bit = ((scalar >> i) & u256::from(1u8)).as_u128() as u64;
+            r0 = G1Projective::ct_select(bit as u128, sum, doubled0);
+            r1 = G1Projective::ct_select(bit as u128, doubled1, sum);
         }
-        if scalar == 1 {
-            return point;
-        }
-
-        let mut result = G1Projective::identity();
-
-        for i in (0..254).rev() {
-            result = result.double();
-            let added = result.add(&point);
-
-            // Use ethnum explicitly for bit extraction
-            let shifted: ethnum::u256 = scalar >> i;
-            let mask: ethnum::u256 = ethnum::u256::from(1u8);
-            let bit: u128 = (shifted & mask).as_u128();
-
-            result = G1Projective::ct_select(bit, added, result);
-        }
-        result
+        r0
     }
 
     /// Scalar multiplication of a G2 point by `scalar` over the extension field Fq².
@@ -1995,6 +2016,7 @@ impl G1Projective {
     }
 
     pub fn ct_select(choice: u128, a: Self, b: Self) -> Self {
+        let choice = core::hint::black_box(choice);
         let mask = u256::from(0u128).wrapping_sub(u256::from(choice));
         let not_mask = !mask;
 
@@ -2007,11 +2029,6 @@ impl G1Projective {
 
     /// Doubles the projective point (2 * P) using Jacobian formulas.
     pub fn double(&self) -> Self {
-        // If the point is at infinity, doubling it returns infinity
-        if self.z == u256::from(0u8) {
-            return *self;
-        }
-
         let xx = Bn254::mul_fq(self.x, self.x);
         let yy = Bn254::mul_fq(self.y, self.y);
         let yyyy = Bn254::mul_fq(yy, yy);
@@ -2040,23 +2057,23 @@ impl G1Projective {
         let yz = Bn254::mul_fq(self.y, self.z);
         let z3 = Bn254::add_fq(yz, yz);
 
-        Self {
+        let doubled = Self {
             x: x3,
             y: y3,
             z: z3,
-        }
+        };
+        let infinity = Self::identity();
+        let input_is_infinity = ct_eq_u256(self.z, u256::from(0u8));
+        let result = Self::ct_select(input_is_infinity as u128, infinity, doubled);
+        Self::ct_select(
+            ct_eq_u256(result.z, u256::from(0u8)) as u128,
+            infinity,
+            result,
+        )
     }
 
     /// Adds two projective points (P1 + P2) using Jacobian formulas.
     pub fn add(&self, other: &Self) -> Self {
-        // Handle identity/infinity cases
-        if self.z == u256::from(0u8) {
-            return *other;
-        }
-        if other.z == u256::from(0u8) {
-            return *self;
-        }
-
         let z1z1 = Bn254::mul_fq(self.z, self.z);
         let z2z2 = Bn254::mul_fq(other.z, other.z);
 
@@ -2068,14 +2085,6 @@ impl G1Projective {
 
         let s1 = Bn254::mul_fq(self.y, z2_cubed);
         let s2 = Bn254::mul_fq(other.y, z1_cubed);
-
-        if u1 == u2 {
-            if s1 == s2 {
-                return self.double(); // Points are the same
-            } else {
-                return Self::identity(); // Points are inverses
-            }
-        }
 
         let h = Bn254::sub_fq(u2, u1);
         let r = Bn254::sub_fq(s2, s1);
@@ -2101,11 +2110,22 @@ impl G1Projective {
         let z1z2 = Bn254::mul_fq(self.z, other.z);
         let z3 = Bn254::mul_fq(h, z1z2);
 
-        Self {
+        let generic = Self {
             x: x3,
             y: y3,
             z: z3,
-        }
+        };
+
+        // Select the equal-point / inverse-point cases without branching.
+        let same_x = ct_eq_u256(u1, u2);
+        let same_y = ct_eq_u256(s1, s2);
+        let exceptional = Self::ct_select(same_y as u128, self.double(), Self::identity());
+        let finite_sum = Self::ct_select(same_x as u128, exceptional, generic);
+
+        let self_is_infinity = ct_eq_u256(self.z, u256::from(0u8));
+        let other_is_infinity = ct_eq_u256(other.z, u256::from(0u8));
+        let with_self = Self::ct_select(self_is_infinity as u128, *other, finite_sum);
+        Self::ct_select(other_is_infinity as u128, *self, with_self)
     }
 }
 
@@ -3157,6 +3177,103 @@ mod tests {
         let result = Bn254::fq2_sub(sum, b);
 
         assert_eq!(result, a, "fq2 addition and subtraction should be inverse");
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn g1_scalar_mul_ct_handles_boundary_scalars() {
+        let generator = G1Projective::from(G1Affine {
+            x: u256::from(1u8),
+            y: u256::from(2u8),
+        });
+        let identity = G1Projective::identity();
+        let negative_generator = G1Projective::from(G1Affine {
+            x: u256::from(1u8),
+            y: Bn254::FQ_MODULUS - u256::from(2u8),
+        });
+
+        assert_eq!(
+            Bn254::g1_scalar_mul_ct(generator, u256::from(0u8)),
+            identity
+        );
+        assert_eq!(
+            Bn254::g1_scalar_mul_ct(generator, u256::from(1u8)),
+            generator
+        );
+        assert_eq!(
+            Bn254::g1_scalar_mul_ct(generator, Bn254::FR_MODULUS - u256::from(1u8)).to_affine(),
+            negative_generator.to_affine()
+        );
+        assert_eq!(
+            Bn254::g1_scalar_mul_ct(generator, Bn254::FR_MODULUS),
+            identity
+        );
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn g1_complete_addition_handles_doubling_and_inverses() {
+        let generator = G1Projective::from(G1Affine {
+            x: u256::from(1u8),
+            y: u256::from(2u8),
+        });
+        let negative_generator = G1Projective::from(G1Affine {
+            x: u256::from(1u8),
+            y: Bn254::FQ_MODULUS - u256::from(2u8),
+        });
+
+        assert_eq!(generator.add(&generator), generator.double());
+        assert!(generator.add(&negative_generator).is_identity());
+        assert_eq!(generator.add(&G1Projective::identity()), generator);
+        assert_eq!(G1Projective::identity().add(&generator), generator);
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn g1_scalar_ladder_matches_repeated_addition() {
+        let generator = G1Projective::from(G1Affine {
+            x: u256::from(1u8),
+            y: u256::from(2u8),
+        });
+        let mut expected = G1Projective::identity();
+        for scalar in 0u8..=12 {
+            let actual = Bn254::g1_scalar_mul_ct(generator, u256::from(scalar));
+            assert_eq!(actual.to_affine(), expected.to_affine());
+            expected = expected.add(&generator);
+        }
+    }
+
+    #[test]
+    fn fixed_exponentiation_preserves_inverse_edge_behavior() {
+        assert_eq!(Bn254::invert(u256::from(0u8)), u256::from(0u8));
+        assert_eq!(Bn254::invert_fq(u256::from(0u8)), u256::from(0u8));
+        for value in [u256::from(1u8), Bn254::FR_MODULUS - u256::from(1u8)] {
+            let inverse = Bn254::invert(value);
+            assert_eq!(Bn254::mul(value, inverse), u256::from(1u8));
+        }
+        for value in [u256::from(1u8), Bn254::FQ_MODULUS - u256::from(1u8)] {
+            let inverse = Bn254::invert_fq(value);
+            assert_eq!(Bn254::mul_fq(value, inverse), u256::from(1u8));
+        }
+    }
+
+    #[test]
+    fn montgomery_products_match_the_reference_for_boundary_values() {
+        let scalars = [
+            u256::from(0u8),
+            u256::from(1u8),
+            u256::from(2u8),
+            Bn254::FR_MODULUS - u256::from(1u8),
+            Bn254::FR_MODULUS - u256::from(2u8),
+        ];
+        for a in scalars {
+            for b in scalars {
+                assert_eq!(
+                    Bn254::mul(a, b),
+                    Bn254::mul_mod_naive(a, b, Bn254::FR_MODULUS)
+                );
+            }
+        }
     }
 }
 
