@@ -160,3 +160,78 @@ pub fn is_proof_spent(env: &Env, proof: &BytesN<256>, public_inputs: &Vec<U256>)
     let buf = inputs_to_bytes(env, public_inputs);
     NullifierStore::new(env).is_spent(env, &proof_bytes, &buf)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pairing::G2Affine;
+    use soroban_sdk::{contract, Env};
+    use soroban_zk_core::G1Affine;
+
+    #[contract]
+    struct DummyVerifierContract;
+
+    fn setup() -> (Env, soroban_sdk::Address) {
+        let env = Env::default();
+        env.cost_estimate().budget().reset_unlimited();
+        let id = env.register(DummyVerifierContract, ());
+        (env, id)
+    }
+
+    fn g1_generator() -> G1Affine {
+        G1Affine {
+            x: u256::from(1u8),
+            y: u256::from(2u8),
+        }
+    }
+
+    fn valid_proof_bytes(env: &Env) -> BytesN<256> {
+        let proof = Groth16Proof {
+            a: g1_generator(),
+            b: G2Affine::generator(),
+            c: g1_generator(),
+        };
+        BytesN::from_array(env, &proof.to_bytes())
+    }
+
+    fn make_vk(ic: &[G1Affine]) -> Groth16VerifyingKey<'_> {
+        Groth16VerifyingKey {
+            alpha_g1: g1_generator(),
+            beta_g2: G2Affine::generator(),
+            gamma_g2: G2Affine::generator(),
+            delta_g2: G2Affine::generator(),
+            ic,
+        }
+    }
+
+    #[test]
+    fn verify_groth16_rejects_wrong_public_input_count_without_writing_state() {
+        let (env, id) = setup();
+        // IC length 3 => VK expects exactly 2 public inputs (ic.len() - 1).
+        let ic = [g1_generator(), g1_generator(), g1_generator()];
+        let vk = make_vk(&ic);
+        let proof = valid_proof_bytes(&env);
+
+        let mut too_few: Vec<U256> = Vec::new(&env);
+        too_few.push_back(U256::from_u32(&env, 1));
+
+        let mut too_many: Vec<U256> = Vec::new(&env);
+        too_many.push_back(U256::from_u32(&env, 1));
+        too_many.push_back(U256::from_u32(&env, 2));
+        too_many.push_back(U256::from_u32(&env, 3));
+
+        env.as_contract(&id, || {
+            for inputs in [&too_few, &too_many] {
+                let err = verify_groth16(&env, &vk, &proof, inputs, true).unwrap_err();
+                assert_eq!(err, ZkContractError::InvalidInput);
+                assert_eq!(err, ZkContractError::from(ZkError::InvalidInput));
+
+                // No nullifier or persistent state should be written on failure.
+                assert!(!is_proof_spent(&env, &proof, inputs));
+                let proof_bytes: Bytes = proof.clone().into();
+                let inputs_bytes = inputs_to_bytes(&env, inputs);
+                assert!(!NullifierStore::new(&env).is_spent(&env, &proof_bytes, &inputs_bytes));
+            }
+        });
+    }
+}
