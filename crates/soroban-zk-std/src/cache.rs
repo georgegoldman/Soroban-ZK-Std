@@ -198,6 +198,7 @@ pub fn rescue_prime_params(env: &Env) -> crate::gadgets::hash::rescue_prime::Res
 mod tests {
     use super::*;
     use crate::ZkContract;
+    use soroban_sdk::testutils::Deployer;
     use soroban_sdk::Env;
 
     fn env() -> Env {
@@ -231,23 +232,51 @@ mod tests {
         let env = env();
         let id = env.register(ZkContract, ());
         env.as_contract(&id, || {
-            assert_eq!(mat_diag(&env), crate::poseidon2::mat_diag(&env));
-            assert_eq!(fr_modulus(&env), crate::poseidon2::fr_modulus(&env));
-
             let store = env.storage().instance();
+            assert!(!store.has(&ConstantKey::Poseidon2MatDiag));
+            assert!(!store.has(&ConstantKey::FrModulus));
+
+            let first_mat_diag = mat_diag(&env);
             assert!(store.has(&ConstantKey::Poseidon2MatDiag));
+            assert_eq!(first_mat_diag, crate::poseidon2::mat_diag(&env));
+            assert_eq!(mat_diag(&env), first_mat_diag);
+
+            let first_modulus = fr_modulus(&env);
             assert!(store.has(&ConstantKey::FrModulus));
+            assert_eq!(first_modulus, crate::poseidon2::fr_modulus(&env));
+            assert_eq!(fr_modulus(&env), first_modulus);
         });
     }
 
     #[test]
-    fn generator_cache_isolated_from_external_keys() {
+    fn generator_cache_cold_miss_warm_hit_and_isolated_from_external_keys() {
         let env = env();
         let id = env.register(ZkContract, ());
         env.as_contract(&id, || {
-            // Populate the cached generator.
-            assert_eq!(g1_generator(&env), crate::vk::G1_GENERATOR);
-            assert_eq!(g2_generator(&env), crate::vk::G2_GENERATOR);
+            let store = env.storage().instance();
+            assert!(!store.has(&ConstantKey::G1Generator));
+            assert!(!store.has(&ConstantKey::G2Generator));
+
+            let first_g1 = g1_generator(&env);
+            assert!(store.has(&ConstantKey::G1Generator));
+            assert_eq!(first_g1, crate::vk::G1_GENERATOR);
+            let stored_g1: Bytes = store.get(&ConstantKey::G1Generator).unwrap();
+            assert_eq!(
+                stored_g1,
+                Bytes::from_array(&env, &g1_to_bytes(&crate::vk::G1_GENERATOR))
+            );
+
+            let first_g2 = g2_generator(&env);
+            assert!(store.has(&ConstantKey::G2Generator));
+            assert_eq!(first_g2, crate::vk::G2_GENERATOR);
+            let stored_g2: Bytes = store.get(&ConstantKey::G2Generator).unwrap();
+            assert_eq!(
+                stored_g2,
+                Bytes::from_array(&env, &crate::vk::G2_GENERATOR.to_bytes())
+            );
+
+            assert_eq!(g1_generator(&env), first_g1);
+            assert_eq!(g2_generator(&env), first_g2);
 
             // An external dApp writes an unrelated value under a `Symbol` key
             // that happens to share the human-readable name "G1Generator".
@@ -261,8 +290,39 @@ mod tests {
             assert_eq!(g2_generator(&env), crate::vk::G2_GENERATOR);
             // The foreign entry remains distinct and untouched.
             assert!(env.storage().instance().has(&foreign));
-            assert!(env.storage().instance().has(&ConstantKey::G1Generator));
+            assert!(store.has(&ConstantKey::G1Generator));
         });
+    }
+
+    #[test]
+    fn instance_ttl_is_bumped_when_below_threshold() {
+        let env = env();
+        let id = env.register(ZkContract, ());
+
+        env.as_contract(&id, || {
+            let first = g1_generator(&env);
+            assert_eq!(first, crate::vk::G1_GENERATOR);
+        });
+
+        let ttl = env.deployer().get_contract_instance_ttl(&id);
+        assert!(ttl > INSTANCE_LIFETIME_THRESHOLD);
+        let ledgers_to_advance = ttl - INSTANCE_LIFETIME_THRESHOLD + 1;
+        env.ledger()
+            .with_mut(|ledger| ledger.sequence_number += ledgers_to_advance);
+
+        assert_eq!(
+            env.deployer().get_contract_instance_ttl(&id),
+            INSTANCE_LIFETIME_THRESHOLD - 1
+        );
+
+        env.as_contract(&id, || {
+            assert_eq!(g1_generator(&env), crate::vk::G1_GENERATOR);
+        });
+
+        assert_eq!(
+            env.deployer().get_contract_instance_ttl(&id),
+            INSTANCE_BUMP_AMOUNT
+        );
     }
 
     #[test]
