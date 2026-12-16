@@ -413,4 +413,218 @@ mod tests {
         let env = Env::default();
         assert_eq!(pairing_check(&env, &[]), Err(ZkError::InvalidInput));
     }
+
+    // --- Host vs Software consistency -----------------------------------------
+
+    /// Tests that host and software pairing check paths produce identical results
+    /// for all valid inputs. This ensures the software fallback is a correct
+    /// replica of the native host behavior.
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn host_and_software_pairing_check_agree_on_valid_inputs() {
+        let env = Env::default();
+
+        // Test case 1: Cancelling pairs (e(G1, G2) * e(-G1, G2) = 1)
+        let cancelling_pairs: &[(G1Affine, G2Affine)] = &[
+            (g1_generator(), g2_generator()),
+            (g1_generator_neg(), g2_generator()),
+        ];
+        let host_result = pairing_check_host(&env, cancelling_pairs).unwrap();
+        let software_result = pairing_check_software(cancelling_pairs).unwrap();
+        assert_eq!(host_result, software_result, "Cancelling pairs must agree");
+        assert!(host_result, "Cancelling pairs should return true");
+
+        // Test case 2: Single pair (e(G1, G2) != 1)
+        let single_pair: &[(G1Affine, G2Affine)] = &[(g1_generator(), g2_generator())];
+        let host_result = pairing_check_host(&env, single_pair).unwrap();
+        let software_result = pairing_check_software(single_pair).unwrap();
+        assert_eq!(host_result, software_result, "Single pair must agree");
+        assert!(!host_result, "Single pair should return false");
+
+        // Test case 3: Two identical pairs (e(G1, G2)^2 != 1)
+        let double_pair: &[(G1Affine, G2Affine)] = &[
+            (g1_generator(), g2_generator()),
+            (g1_generator(), g2_generator()),
+        ];
+        let host_result = pairing_check_host(&env, double_pair).unwrap();
+        let software_result = pairing_check_software(double_pair).unwrap();
+        assert_eq!(host_result, software_result, "Double pair must agree");
+        assert!(!host_result, "Double pair should return false");
+
+        // Test case 4: Three pairs with mixed generators
+        let triple_pair: &[(G1Affine, G2Affine)] = &[
+            (g1_generator(), g2_generator()),
+            (g1_generator_neg(), g2_generator()),
+            (g1_generator(), g2_generator()),
+        ];
+        // e(G1,G2) * e(-G1,G2) * e(G1,G2) = 1 * e(G1,G2) = e(G1,G2) != 1
+        let host_result = pairing_check_host(&env, triple_pair).unwrap();
+        let software_result = pairing_check_software(triple_pair).unwrap();
+        assert_eq!(host_result, software_result, "Triple pair must agree");
+        assert!(!host_result, "Triple pair should return false");
+
+        // Test case 5: Four pairs that cancel (two cancelling pairs)
+        let four_pairs: &[(G1Affine, G2Affine)] = &[
+            (g1_generator(), g2_generator()),
+            (g1_generator_neg(), g2_generator()),
+            (g1_generator(), g2_generator()),
+            (g1_generator_neg(), g2_generator()),
+        ];
+        // e(G1,G2) * e(-G1,G2) * e(G1,G2) * e(-G1,G2) = 1 * 1 = 1
+        let host_result = pairing_check_host(&env, four_pairs).unwrap();
+        let software_result = pairing_check_software(four_pairs).unwrap();
+        assert_eq!(host_result, software_result, "Four pairs must agree");
+        assert!(host_result, "Four pairs should return true");
+    }
+
+    /// Tests that both paths agree on "perturbed" valid pairings - pairings
+    /// that are mathematically well-formed but produce non-trivial products.
+    /// These are not invalid inputs (they pass validation), but they don't
+    /// satisfy the pairing product = 1 check.
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn host_and_software_agree_on_perturbed_pairings() {
+        let env = Env::default();
+
+        // Perturbation 1: Use generator with itself multiple times
+        // e(G1, G2)^n != 1 for n not multiple of r
+        for n in 1..5 {
+            let pairs: Vec<(G1Affine, G2Affine)> = (0..n)
+                .map(|_| (g1_generator(), g2_generator()))
+                .collect();
+            let host_result = pairing_check_host(&env, &pairs).unwrap();
+            let software_result = pairing_check_software(&pairs).unwrap();
+            assert_eq!(
+                host_result, software_result,
+                "Perturbed pairing (n={n}) must agree"
+            );
+            // Only n=0 (empty, rejected) or n multiple of r would be true
+            // r is large, so all small n should be false
+            assert!(
+                !host_result,
+                "Perturbed pairing (n={n}) should return false"
+            );
+        }
+
+        // Perturbation 2: Mix of generator and negation, unbalanced
+        // e(G1,G2) * e(G1,G2) * e(-G1,G2) = e(G1,G2) != 1
+        let unbalanced: &[(G1Affine, G2Affine)] = &[
+            (g1_generator(), g2_generator()),
+            (g1_generator(), g2_generator()),
+            (g1_generator_neg(), g2_generator()),
+        ];
+        let host_result = pairing_check_host(&env, unbalanced).unwrap();
+        let software_result = pairing_check_software(unbalanced).unwrap();
+        assert_eq!(host_result, software_result, "Unbalanced pairs must agree");
+        assert!(!host_result, "Unbalanced pairs should return false");
+    }
+
+    /// Tests that the unified entry point rejects invalid inputs consistently.
+    /// The validation happens before dispatching to host or software backend,
+    /// so both feature configurations should reject the same inputs.
+    #[test]
+    fn unified_entry_rejects_invalid_inputs() {
+        let env = Env::default();
+
+        // Empty list - rejected by validate_pairs
+        assert_eq!(pairing_check(&env, &[]), Err(ZkError::InvalidInput));
+
+        // Invalid G1 point (0, 0) - not on curve
+        let invalid_g1 = G1Affine {
+            x: u256::from(0u8),
+            y: u256::from(0u8),
+        };
+        assert_eq!(
+            pairing_check(&env, &[(invalid_g1, g2_generator())]),
+            Err(ZkError::InvalidInput)
+        );
+
+        // Invalid G2 point (perturbed off curve)
+        let mut invalid_g2 = g2_generator();
+        invalid_g2.y.0 = Bn254::add_fq(invalid_g2.y.0, u256::from(1u8));
+        assert_eq!(
+            pairing_check(&env, &[(g1_generator(), invalid_g2)]),
+            Err(ZkError::InvalidInput)
+        );
+
+        // G2 at zero
+        let zero_g2 = G2Affine {
+            x: (u256::from(0u8), u256::from(0u8)),
+            y: (u256::from(0u8), u256::from(0u8)),
+        };
+        assert_eq!(
+            pairing_check(&env, &[(g1_generator(), zero_g2)]),
+            Err(ZkError::InvalidInput)
+        );
+
+        // G1 point not in prime-order subgroup (cofactor component)
+        // This is harder to construct without knowing the cofactor, but we
+        // can test a point that's on curve but not in subgroup if available.
+        // For now, the above covers the main invalid cases.
+    }
+
+    /// Tests the identity element handling: a pair with identity should
+    /// make the product equal 1. In affine coordinates, identity is (0, 0)
+    /// but is rejected by validation. We test the software path directly
+    /// with identity to verify mathematical correctness, and verify both
+    /// paths reject identity points via the unified entry point.
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn identity_element_handling() {
+        let env = Env::default();
+
+        // G1 identity (point at infinity) encoded as (0, 0)
+        let g1_identity = G1Affine {
+            x: u256::from(0u8),
+            y: u256::from(0u8),
+        };
+        // G2 identity (point at infinity) encoded as (0, 0)
+        let g2_identity = G2Affine {
+            x: (u256::from(0u8), u256::from(0u8)),
+            y: (u256::from(0u8), u256::from(0u8)),
+        };
+
+        // Software path: e(identity, G2) = 1 and e(G1, identity) = 1
+        // Note: arkworks new_unchecked doesn't validate, so we can test math directly
+        use ark_bn254::{Bn254 as ArkBn254, Fq, Fq2, G1Affine as ArkG1, G2Affine as ArkG2};
+        use ark_ec::pairing::{Pairing, PairingOutput};
+        use ark_ff::PrimeField;
+
+        let g2_gen = ArkG2::new_unchecked(
+            Fq2::new(
+                Fq::from_be_bytes_mod_order(&g2_generator().x.0.to_be_bytes()),
+                Fq::from_be_bytes_mod_order(&g2_generator().x.1.to_be_bytes()),
+            ),
+            Fq2::new(
+                Fq::from_be_bytes_mod_order(&g2_generator().y.0.to_be_bytes()),
+                Fq::from_be_bytes_mod_order(&g2_generator().y.1.to_be_bytes()),
+            ),
+        );
+        let g1_gen = ArkG1::new_unchecked(
+            Fq::from_be_bytes_mod_order(&g1_generator().x.to_be_bytes()),
+            Fq::from_be_bytes_mod_order(&g1_generator().y.to_be_bytes()),
+        );
+
+        // e(O, G2) = 1
+        let g1_id_ark = ArkG1::new_unchecked(Fq::ZERO, Fq::ZERO);
+        let mut acc = PairingOutput::<ArkBn254>::ZERO;
+        acc += ArkBn254::pairing(g1_id_ark, g2_gen);
+        assert_eq!(acc, PairingOutput::<ArkBn254>::ZERO, "e(O, G2) must be 1");
+
+        // e(G1, O) = 1
+        let g2_id_ark = ArkG2::new_unchecked(Fq2::ZERO, Fq2::ZERO);
+        let mut acc = PairingOutput::<ArkBn254>::ZERO;
+        acc += ArkBn254::pairing(g1_gen, g2_id_ark);
+        assert_eq!(acc, PairingOutput::<ArkBn254>::ZERO, "e(G1, O) must be 1");
+
+        // Unified entry point rejects identity points (they fail validation)
+        assert_eq!(
+            pairing_check(&env, &[(g1_identity, g2_generator())]),
+            Err(ZkError::InvalidInput)
+        );
+        assert_eq!(
+            pairing_check(&env, &[(g1_generator(), g2_identity)]),
+            Err(ZkError::InvalidInput)
+        );
+    }
 }
