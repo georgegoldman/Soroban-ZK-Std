@@ -294,8 +294,8 @@ proptest! {
         let our = p1.add(&p2);
         let our_aff = g1_to_affine(our);
 
-        let ark_p1 = ArkG1::rand(&mut rng1);
-        let ark_p2 = ArkG1::rand(&mut rng2);
+        let ark_p1 = ArkG1::new_unchecked(u256_to_ark_fq(p1.x), u256_to_ark_fq(p1.y));
+        let ark_p2 = ArkG1::new_unchecked(u256_to_ark_fq(p2.x), u256_to_ark_fq(p2.y));
         let ark_res = ark_p1 + ark_p2;
         let ark_aff = ark_res.into_affine();
 
