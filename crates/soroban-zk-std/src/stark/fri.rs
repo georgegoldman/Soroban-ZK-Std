@@ -6,6 +6,58 @@
 //! FRI parameter-processing path performs **no heap allocation**. Folding is the
 //! proximity test: a low-degree polynomial, when folded with a random `β`, stays
 //! low-degree (its degree halves), whereas a random function does not.
+//!
+//! # Protocol overview
+//!
+//! FRI lets a verifier check that a committed function is close to a
+//! low-degree polynomial without reading all of it. In this crate it is the
+//! final low-degree check of [`crate::stark::verify_stark_proof`], run in two
+//! phases: commit and query.
+//!
+//! ## Commit phase and folding
+//!
+//! Layer 0 is the DEEP quotient evaluated over the LDE domain of
+//! `2^(log_n + 2)` points. The **folding factor is 2**: each point `x` is paired
+//! with `−x` and the two values are combined with a random challenge `β` into
+//! one value on the squared domain, so every layer has half the points of the
+//! one before ([`fold_layer_into`], [`fold_value`]). There are `log_n + 1`
+//! committed layers. Each one is committed with [`commit_layer`], a Merkle
+//! root over SHA-256 leaf digests (see [`crate::stark::merkle`]). Folding the
+//! last committed layer leaves a final layer of
+//! [`STARK_FINAL_LAYER`](crate::stark::STARK_FINAL_LAYER) = 2 elements, which is
+//! sent explicitly and must be constant.
+//!
+//! The challenges `β` come from the Fiat-Shamir transcript
+//! ([`crate::stark::transcript`]): the root of layer 0 is absorbed first, each
+//! `β` is then squeezed, and the next layer's root is absorbed after it.
+//!
+//! ## Query phase
+//!
+//! Once every root is absorbed, the transcript is also used to squeeze the
+//! query positions (reduced modulo the LDE domain size). For each query and at
+//! each layer, the prover opens the pair of values at positions `i` and
+//! `i + half`, each with a Merkle path to that layer's root. The verifier
+//!
+//! 1. checks both Merkle paths,
+//! 2. checks that the value at the current position equals the DEEP quotient
+//!    (layer 0) or the previous layer's folded value (later layers),
+//! 3. folds the pair with [`fold_value`] and `β`, and moves to the folded
+//!    position.
+//!
+//! After the last layer, the folded value must equal the final layer value.
+//!
+//! # Soundness parameters
+//!
+//! The parameters are fixed by constants in [`crate::stark`]:
+//!
+//! - **Folding factor:** 2.
+//! - **Blowup:** `2^STARK_BLOWUP_LOG = 4`, so the LDE domain has four times
+//!   as many points as the trace domain.
+//! - **Queries:** between 1 and `STARK_MAX_QUERIES = 4` query positions per
+//!   proof; any other count is rejected as invalid input.
+//! - **Rounds:** `log_n + 1` committed layers, with
+//!   `log_n <= STARK_MAX_LOG_N = 8` (traces of at most 256 rows).
+//! - **Final layer:** 2 elements, required to be equal.
 
 use core::ops::{Add, Mul, Sub};
 use soroban_sdk::{BytesN, Env, Vec};
