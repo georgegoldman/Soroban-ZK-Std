@@ -1,32 +1,104 @@
 //! Halo2-style verifier primitives for PLONKish arithmetization.
 //!
 //! These are the foundational, `no_std`-compatible building blocks required to
-//! verify Halo2-style proofs on Soroban:
+//! verify Halo2-style proofs on Soroban.
 //!
-//! ## Gate / permutation layer (field arithmetic)
+//! ## Data Flow: Proof → Accumulator → Final Check
 //!
-//! * [`VerificationKey`] — generic over the circuit dimensions, holding the
-//!   custom-gate configuration and the row/column permutation (`sigma`) argument.
-//! * [`CustomGate`] / [`GateTerm`] — a stack-only representation of a custom gate
-//!   as a sum of monomials over (column, rotation) witness cells.
-//! * Permutation (grand-product) argument — [`VerificationKey::verify_permutation`]
-//!   evaluates the β/γ challenge product over all cells.
-//! * [`Accumulator`] — the recursion/accumulation state container that folds
-//!   incoming commitments and folded scalar values without heap allocation.
+//! Verification of one or more Halo2 proofs proceeds in four stages:
 //!
-//! ## Commitment / verification-key layer (Issue #431)
+//! ```text
+//!   Halo2Params / VerificationKey
+//!        │  (1) validate SRS, domain, commitments, and sigma bijectivity
+//!        ▼
+//!   Proof evaluations & openings
+//!        │  (2) check custom gates, permutation grand product Z(ζ) = 1,
+//!        │      vanishing polynomial Z_H(ζ), and quotient parts t(ζ)
+//!        ▼
+//!   Accumulator  (fold_commitment / fold_value)
+//!        │  (3) validate each Halo2Opening and fold G1 commitments +
+//!        │      Fr scalar values additively into fixed-size state
+//!        ▼
+//!   Final check  (Accumulator::commitment / Accumulator::value)
+//!        │  (4) discharge the accumulated claim once — via KZG pairing
+//!        │      against Halo2CommitmentSetup::s_g2 or via IPA in
+//!        │      crate::halo2_ipa / crate::halo2_ipa_batch
+//!        ▼
+//!   Ok(()) / Err(ZkError)
+//! ```
 //!
-//! * [`Halo2Params`] — the *outer* Halo2 verification key that binds domain
-//!   parameters, KZG setup, fixed-column commitments, and permutation
-//!   commitments into a single validated structure.
-//! * [`Halo2Domain`] — evaluation-domain parameters (`k`, `n = 2^k`, `ω`),
-//!   including a helper to evaluate the vanishing polynomial `Z_H(x)`.
-//! * [`Halo2CommitmentSetup`] — KZG structured reference string (`g`, `h`,
-//!   `s_g2 = [τ]₂`) required for polynomial opening verification.
-//! * [`Halo2G2Affine`] — a `no_std` G2 point in Fp² with EIP-197 serialization,
-//!   layout-compatible with `soroban-zk-std::pairing::G2Affine`.
-//! * [`Halo2Opening`] — a single polynomial opening (commitment, challenge,
-//!   evaluation, proof) validated before a multi-pairing check.
+//! 1. **Key & domain validation.** Call [`Halo2Params::validate`] (or
+//!    [`Halo2Domain::validate`] and [`Halo2CommitmentSetup::validate`] directly)
+//!    for the outer verification key, and [`VerificationKey::validate`] for the
+//!    inner gate/permutation key. This rejects malformed SRS points, invalid
+//!    roots of unity, and non-bijective `permutation_sigma` tables up front.
+//! 2. **Constraint & domain evaluation.** Run [`VerificationKey::verify`] (or
+//!    [`VerificationKey::evaluate_gates`] and
+//!    [`VerificationKey::verify_permutation`] individually) on the witness
+//!    evaluations. Use [`Halo2Domain::evaluate_vanishing`] and
+//!    [`Halo2Domain::evaluate_quotient_parts`] to evaluate `Z_H(ζ) = ζ^n - 1`
+//!    and recombine split quotient polynomials `t(ζ)`.
+//! 3. **Opening validation & accumulation.** Validate each polynomial opening
+//!    with [`Halo2Opening::validate`], then fold its G1 commitment and scalar
+//!    evaluation into an [`Accumulator`] via [`Accumulator::fold_commitment`]
+//!    and [`Accumulator::fold_value`]. The first commitment fold seeds the
+//!    accumulator so the `(0, 0)` identity sentinel is never passed to
+//!    `G1Affine::add`.
+//! 4. **Final check.** Read the folded state with [`Accumulator::commitment`]
+//!    and [`Accumulator::value`], and verify it in a single terminal check:
+//!    either a KZG pairing check using [`Halo2CommitmentSetup`] (`s_g2 = [τ]₂`)
+//!    or an Inner Product Argument (IPA) check using [`crate::halo2_ipa`] or
+//!    [`crate::halo2_ipa_batch`].
+//!
+//! ## Public Entry Points
+//!
+//! ### Gate & permutation layer (field arithmetic)
+//!
+//! | Entry point | When to use |
+//! |---|---|
+//! | [`GateTerm::from_factors`], [`CustomGate::from_terms`], `custom_gate!` | Build stack-only custom-gate monomials and gates at setup time. |
+//! | [`VerificationKey::validate`] | Validate circuit dimensions, gate bounds, and `permutation_sigma` bijectivity before any proof evaluation. |
+//! | [`VerificationKey::verify`] | One-shot PLONKish check: validates the key, evaluates all custom gates, and verifies the permutation grand product. |
+//! | [`VerificationKey::evaluate_gates`] | Evaluate only custom-gate constraints when running verification stages separately. |
+//! | [`VerificationKey::evaluate_permutation`] / [`VerificationKey::verify_permutation`] | Compute `Z(ζ)` or assert `Z(ζ) == 1` for the copy-constraint grand-product argument. |
+//! | [`VerificationKey::evaluate_vanishing_polynomial`] | Evaluate `X^n - 1` using `VerificationKey::domain_size`. |
+//!
+//! ### Accumulation layer (recursion / batching)
+//!
+//! | Entry point | When to use |
+//! |---|---|
+//! | [`Accumulator::new`] | Initialize an empty running accumulator at the additive identity. |
+//! | [`Accumulator::fold_commitment`] | Fold an incoming `G1Affine` commitment additively into the accumulator. |
+//! | [`Accumulator::fold_value`] | Fold an incoming `Fr` scalar evaluation additively into the accumulator. |
+//! | [`Accumulator::commitment`] / [`Accumulator::value`] | Extract the final accumulated commitment and scalar for the terminal KZG/IPA check. |
+//!
+//! ### Commitment, domain & verification-key layer
+//!
+//! | Entry point | When to use |
+//! |---|---|
+//! | [`Halo2Domain::new`] / [`Halo2Domain::validate`] | Construct or validate a power-of-two evaluation domain (`k`, `n = 2^k`, `ω`). |
+//! | [`Halo2Domain::evaluate_vanishing`] | Evaluate the domain vanishing polynomial `Z_H(x) = x^n - 1`. |
+//! | [`Halo2Domain::evaluate_quotient_parts`] | Recombine split quotient polynomial chunks `t_i(ζ)` into `t(ζ)`. |
+//! | [`Halo2CommitmentSetup::validate`] | Validate KZG SRS points (`g`, `h`, `s_g2 = [τ]₂`). |
+//! | [`Halo2G2Affine::from_bytes`] / [`Halo2G2Affine::to_bytes`] | Decode or encode EIP-197 G2 points (`Fp²`, layout-compatible with `soroban-zk-std::pairing::G2Affine`). |
+//! | [`Halo2Params::validate`] / [`Halo2Params::is_ready`] | Validate the full outer Halo2 verification key (setup, domain, fixed/selector/permutation commitments). |
+//! | [`Halo2Opening::validate`] | Validate a single polynomial opening (commitment, challenge point, evaluation, proof) before accumulation or final check. |
+//!
+//! ## Related Modules
+//!
+//! * [`crate::halo2_ipa`] — generic, `const`-generic IPA round state machine
+//!   (`IpaVerifierState`, `IpaProof`, `IpaRoundCommitments`, `IpaRoundChallenge`)
+//!   for discharging commitments without pairings.
+//! * [`crate::halo2_ipa_batch`] — randomized linear-combination batch IPA
+//!   verifier that amortizes `M` independent IPA proofs into a single terminal
+//!   scalar check.
+//! * `halo2_ipa_wrappers` (`crates/soroban-zk-core/src/halo2_ipa_wrappers.rs`)
+//!   — high-level IPA verification wrappers (`verify_vanishing`,
+//!   `verify_evaluation`, `verify_batch_evaluations`, `BatchIpaVerifier`) that
+//!   connect this module's [`Halo2Domain`] and [`Halo2Opening`] types to
+//!   [`crate::halo2_ipa`] and [`crate::ipa_generators`].
+//!
+//! ## `no_std` and Const-Generic Design
 //!
 //! Every struct is sized up-front via `const` generics and operates on slices /
 //! fixed arrays, so there are zero heap allocations and no `clone`s on the hot

@@ -541,6 +541,7 @@ pub const ROUND_KEYS: [[u256; STATE]; 2 * ROUNDS] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
 
     // ── MdsMat tests ─────────────────────────────────────────────────────────
 
@@ -767,6 +768,62 @@ mod tests {
                 core.sbox_inv(y),
                 x,
                 "sbox_fwd ∘ sbox_inv must be identity for x = {x}"
+            );
+        }
+    }
+
+    /// `sbox_fwd` and `sbox_inv` must be mutual inverses on boundary elements
+    /// `0`, `1`, and `FR_MODULUS - 1`.
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn sbox_inverse_boundary_values() {
+        let core = RescuePrimeCore::new();
+        let boundary_values = [u256::ZERO, u256::ONE, Bn254::FR_MODULUS - u256::ONE];
+
+        for x in boundary_values {
+            let fwd = core.sbox_fwd(x);
+            assert_eq!(
+                core.sbox_inv(fwd),
+                x,
+                "sbox_inv(sbox_fwd(x)) must equal x for boundary value x = {x}"
+            );
+
+            let inv = core.sbox_inv(x);
+            assert_eq!(
+                core.sbox_fwd(inv),
+                x,
+                "sbox_fwd(sbox_inv(x)) must equal x for boundary value x = {x}"
+            );
+        }
+    }
+
+    proptest! {
+        /// `sbox_inv(sbox_fwd(x)) == x` and `sbox_fwd(sbox_inv(x)) == x` for
+        /// random BN254 scalar field elements.
+        #[test]
+        #[cfg_attr(miri, ignore)]
+        fn sbox_fwd_and_inv_are_inverse_permutations(hi in any::<u128>(), lo in any::<u128>()) {
+            let core = RescuePrimeCore::new();
+            let x = u256::from_words(hi, lo) % Bn254::FR_MODULUS;
+
+            let fwd = core.sbox_fwd(x);
+            prop_assert!(fwd < Bn254::FR_MODULUS, "sbox_fwd({}) out of Fr", x);
+            prop_assert_eq!(
+                core.sbox_inv(fwd),
+                x,
+                "sbox_inv(sbox_fwd({})) != {}",
+                x,
+                x
+            );
+
+            let inv = core.sbox_inv(x);
+            prop_assert!(inv < Bn254::FR_MODULUS, "sbox_inv({}) out of Fr", x);
+            prop_assert_eq!(
+                core.sbox_fwd(inv),
+                x,
+                "sbox_fwd(sbox_inv({})) != {}",
+                x,
+                x
             );
         }
     }
