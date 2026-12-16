@@ -120,6 +120,32 @@ pub struct ZkFailureContext {
 }
 ```
 
+## Schema Versioning Policy
+
+Every `ZkVerificationEvent` includes `schema_version`, set from
+`VERIFICATION_EVENT_SCHEMA_VERSION` in `crates/soroban-zk-std/src/events.rs`.
+Treat the value as the version of the complete published event contract,
+including its topics and payload.
+
+Bump `VERIFICATION_EVENT_SCHEMA_VERSION` by one whenever a change can make an
+existing consumer decode or interpret an event differently. This includes:
+
+- Adding, removing, renaming, reordering, or changing the type of a payload field.
+- Changing the topics, their order, or the representation of a topic value.
+- Changing an existing field's meaning or the stable tags/values consumers rely on.
+
+Update the constant and this changelog together. Do not reuse a schema version.
+Implementation changes, documentation edits, and bug fixes that leave the
+published topics, payload shape, and meaning unchanged do not require a bump.
+Consumers should handle unknown schema versions explicitly rather than assuming
+they match a known layout.
+
+### Schema Changelog
+
+| Version | Status | Changes |
+| --- | --- | --- |
+| 1 | Current | Initial versioned structured verification event schema. |
+
 ## Event Topics
 
 Events are published with the following topics for easy filtering:
