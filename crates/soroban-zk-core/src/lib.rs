@@ -1,3 +1,43 @@
+//! # soroban-zk-core
+//!
+//! Core cryptographic primitives for the Soroban ZK Standard. This crate provides
+//! `no_std`-compatible building blocks for zero-knowledge proofs on Stellar's Soroban
+//! smart contract platform, including:
+//!
+//! - **Bulletproofs** range proofs with inner-product arguments
+//! - **Halo2 / IPA** polynomial commitment schemes
+//! - **PLONK / KZG** universal SNARKs
+//! - **ElGamal** encryption for shielded balances
+//! - **Poseidon2 / Rescue** hash functions
+//! - **BN254** elliptic curve arithmetic (G1, G2, pairings)
+//! - **SHA-256** padding and word-packing utilities
+//!
+//! ## Cargo Features
+//!
+//! | Feature | Default | Purpose | WASM-Safe |
+//! |---------|:-------:|---------|:---------:|
+//! | `prover` | ❌ | Enables the range-proof prover (Bulletproofs witness generation, IPA proving). Disable for verifier-only WASM deployments to minimize code size. | ✅ |
+//! | `wasm-msm` | ❌ | Enables Wasm-specialized multi-scalar multiplication (MSM) and vector-matrix kernels (Issue #449). On non-wasm targets this feature is a no-op so the crate remains portable and `no_std`-compatible. | ✅ (Wasm-only optimization) |
+//! | `wasm-prover` | ❌ | Convenience feature that enables everything needed for a Wasm prover build (`prover` + `wasm-msm`). | ✅ |
+//!
+//! All features are **opt-in** (disabled by default). The crate compiles on `wasm32v1-none` (Soroban) with or without features enabled.
+//! Verifier-only WASM deployments should disable `prover` and `wasm-msm` to stay within the 64 KB contract size limit.
+//!
+//! ## WASM Compatibility
+//!
+//! This crate targets `wasm32v1-none` (the Soroban WASM runtime) and is fully `no_std`.
+//! - **Verifier code paths** work on WASM without any features enabled.
+//! - **Prover code paths** require the `prover` feature and are WASM-safe when enabled.
+//! - The `wasm-msm` feature provides Wasm-specific MSM optimizations (Issue #449) but is a no-op on other targets.
+//!
+//! ## `no_std` Requirements
+//!
+//! This crate uses `#![no_std]` and requires `alloc` only for:
+//! - The `elgamal` module's BSGS discrete-log search (prover-side)
+//! - Test and benchmark code
+//!
+//! The verifier code paths are allocation-free.
+//!
 #![no_std]
 use ethnum::u256;
 #[allow(unused_extern_crates)]
