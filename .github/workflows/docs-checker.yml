@@ -10,6 +10,7 @@ on:
       - "docs/**"
       - "**.mdx"
       - "**.md"
+      - ".markdownlint.json"
       - "crates/**/src/**.rs"
       - "contracts/**/src/**.rs"
   pull_request:
@@ -21,6 +22,7 @@ on:
       - "docs/**"
       - "**.mdx"
       - "**.md"
+      - ".markdownlint.json"
       - "crates/**/src/**.rs"
       - "contracts/**/src/**.rs"
   workflow_dispatch:
@@ -136,6 +138,26 @@ jobs:
             echo "❌ Frontmatter validation failed with $ERRORS errors"
             exit 1
           fi
+
+  # ─────────────────────────────────────────────
+  # 1b. Top-Level Markdown Lint
+  # ─────────────────────────────────────────────
+  markdown-lint:
+    name: Markdown Lint
+    runs-on: ubuntu-latest
+    needs: [security-gate]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "20"
+
+      - name: Lint Top-Level Markdown Files
+        run: npx --yes markdownlint-cli2 "*.md"
 
   # ─────────────────────────────────────────────
   # 2. Content Standards for Stellar ZK Ecosystem
@@ -554,7 +576,7 @@ jobs:
     name: Documentation Status
     runs-on: ubuntu-latest
     needs:
-      [security-gate, mdx-lint, content-standards, rust-docs, docs-build, spelling, coverage]
+      [security-gate, mdx-lint, markdown-lint, content-standards, rust-docs, docs-build, spelling, coverage]
     if: always()
     steps:
       - name: Report Status
@@ -567,6 +589,7 @@ jobs:
           echo "Jobs Status:"
           echo "  - Security Gate:     ${{ needs.security-gate.result }}"
           echo "  - MDX Lint:          ${{ needs.mdx-lint.result }}"
+          echo "  - Markdown Lint:     ${{ needs.markdown-lint.result }}"
           echo "  - Content Standards: ${{ needs.content-standards.result }}"
           echo "  - Rust Docs:         ${{ needs.rust-docs.result }}"
           echo "  - Docs Build:        ${{ needs.docs-build.result }}"
@@ -576,6 +599,7 @@ jobs:
 
           if [[ "${{ needs.security-gate.result }}" == "failure" ]] || \
              [[ "${{ needs.mdx-lint.result }}" == "failure" ]] || \
+             [[ "${{ needs.markdown-lint.result }}" == "failure" ]] || \
              [[ "${{ needs.content-standards.result }}" == "failure" ]] || \
              [[ "${{ needs.docs-build.result }}" == "failure" ]] || \
              [[ "${{ needs.rust-docs.result }}" == "failure" ]]; then

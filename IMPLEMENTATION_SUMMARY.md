@@ -120,6 +120,7 @@ Enhanced the shielded asset template to demonstrate structured events:
 Created three documentation files:
 
 #### `EVENTS.md` (2000+ lines)
+
 - Complete event system documentation
 - Usage examples for all scenarios
 - Debugging guide for common failures
@@ -129,6 +130,7 @@ Created three documentation files:
 - Future enhancement roadmap
 
 #### `FEATURE_STRUCTURED_EVENTS.md`
+
 - Feature summary and rationale
 - Implementation details
 - File-by-file changes
@@ -138,6 +140,7 @@ Created three documentation files:
 - Security considerations
 
 #### `IMPLEMENTATION_SUMMARY.md` (This File)
+
 - High-level overview
 - What was implemented
 - Example event flows
@@ -147,7 +150,7 @@ Created three documentation files:
 
 ### Success Case
 
-```
+```text
 1. Start verification
 2. Check anti-replay (pass)
 3. Load verifying key (pass)
@@ -169,7 +172,7 @@ Created three documentation files:
 
 ### Failure Case: Invalid Field Element
 
-```
+```text
 1. Start verification
 2. Check anti-replay (pass)
 3. Load verifying key (pass)
@@ -198,7 +201,7 @@ Created three documentation files:
 
 ### Failure Case: Pairing Check Failed
 
-```
+```text
 1. Start verification
 2. Check anti-replay (pass)
 3. Load verifying key (pass)
@@ -306,6 +309,7 @@ cargo test -p shielded-asset-template
 ```
 
 Test coverage:
+
 - ✅ Success event creation
 - ✅ Failure event creation for all stages
 - ✅ Failure context construction
@@ -320,16 +324,19 @@ Test coverage:
 **Commit**: `06b45f68`
 
 **Files Changed**:
+
 - 6 files changed
 - 1,417 insertions(+)
 - 60 deletions(-)
 
 **New Files**:
+
 1. `crates/soroban-zk-std/src/events.rs` (372 lines)
 2. `EVENTS.md` (600+ lines)
 3. `FEATURE_STRUCTURED_EVENTS.md` (200+ lines)
 
 **Modified Files**:
+
 1. `crates/soroban-zk-std/src/lib.rs` (+180 lines)
 2. `crates/soroban-zk-std/src/groth16.rs` (+90 lines)
 3. `contracts/shielded-asset-template/src/lib.rs` (+75 lines)
@@ -339,11 +346,13 @@ Test coverage:
 ### To Use This Feature
 
 1. **Checkout the branch**:
+
    ```bash
    git checkout enhance-zk-verification-events
    ```
 
 2. **Use ZkContract::verify_proof** (automatic events):
+
    ```rust
    use soroban_zk_std::ZkContract;
    
@@ -357,6 +366,7 @@ Test coverage:
    ```
 
 3. **Or manually emit events** (custom contracts):
+
    ```rust
    use soroban_zk_std::events::*;
    
@@ -365,6 +375,7 @@ Test coverage:
    ```
 
 4. **Monitor events** (off-chain):
+
    ```javascript
    const events = await contract.getEvents({
      topics: [["zk_verification"]]
@@ -388,6 +399,7 @@ git push origin main
 ### To Extend This Feature
 
 See `EVENTS.md` section "Future Extensions" for ideas:
+
 - Add timing information per stage
 - Gas consumption tracking
 - Batch verification events
