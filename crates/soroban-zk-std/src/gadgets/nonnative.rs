@@ -726,6 +726,74 @@ fn from_eth_v(env: &Env, v: eth_u256) -> U256 {
     U256::from_be_bytes(env, &Bytes::from_array(env, &v.to_be_bytes()))
 }
 
+// These harnesses target the actual private limb routines used by
+// NonNativeField. They contain no Soroban host calls, mocks, or reference
+// implementations: Kani symbolically explores the production carry logic.
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    #[kani::proof]
+    #[kani::unwind(16)]
+    fn verify_nonnative_add_carry_chain() {
+        let a0: u64 = kani::any();
+        let a1: u64 = kani::any();
+        let b0: u64 = kani::any();
+        let b1: u64 = kani::any();
+
+        let mut a = Bignum::zero();
+        a.limbs[0] = eth_u256::from(a0);
+        a.limbs[1] = eth_u256::from(a1);
+        a.len = 2;
+
+        let mut b = Bignum::zero();
+        b.limbs[0] = eth_u256::from(b0);
+        b.limbs[1] = eth_u256::from(b1);
+        b.len = 2;
+
+        let (sum, final_carry) = add(&a, &b);
+        let low_total = (a0 as u128) + (b0 as u128);
+        let carry0 = low_total >> 64;
+        let high_total = (a1 as u128) + (b1 as u128) + carry0;
+        let carry1 = high_total >> 64;
+
+        assert_eq!(sum.limbs[0], eth_u256::from(low_total as u64));
+        assert_eq!(sum.limbs[1], eth_u256::from(high_total as u64));
+        assert_eq!(sum.limbs[2], eth_u256::from(carry1 as u64));
+        assert_eq!(final_carry, eth_u256::ZERO);
+        assert_eq!(sum.len, if carry1 == 0 { 2 } else { 3 });
+    }
+
+    #[kani::proof]
+    #[kani::unwind(16)]
+    fn verify_nonnative_sub_borrow_chain() {
+        let a0: u64 = kani::any();
+        let a1: u64 = kani::any();
+        let b0: u64 = kani::any();
+        let b1: u64 = kani::any();
+
+        let a_value = ((a1 as u128) << 64) | (a0 as u128);
+        let b_value = ((b1 as u128) << 64) | (b0 as u128);
+        kani::assume(a_value >= b_value);
+
+        let mut a = Bignum::zero();
+        a.limbs[0] = eth_u256::from(a0);
+        a.limbs[1] = eth_u256::from(a1);
+        a.len = 2;
+
+        let mut b = Bignum::zero();
+        b.limbs[0] = eth_u256::from(b0);
+        b.limbs[1] = eth_u256::from(b1);
+        b.len = 2;
+
+        let difference = sub(&a, &b);
+        let expected = a_value - b_value;
+        assert_eq!(difference.limbs[0], eth_u256::from(expected as u64));
+        assert_eq!(difference.limbs[1], eth_u256::from((expected >> 64) as u64));
+        assert_eq!(difference.limbs[2], eth_u256::ZERO);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -809,8 +877,7 @@ mod tests {
         let field = NonNativeField::from_modulus(foreign_modulus(&env), 64).unwrap();
         let p = field.modulus.recompose();
         let radix = eth_u256::ONE << (LIMB_BITS * field.num_limbs);
-        
-        // Two canonical values near p overflow the 3-limb (192-bit) radix.
+\n        // Two canonical values near p overflow the 3-limb (192-bit) radix.
         let a_value = p - eth_u256::ONE;
         let b_value = p - eth_u256::ONE;
         let a = fp(&env, &field, a_value);
