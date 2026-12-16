@@ -271,7 +271,8 @@ proptest! {
         let our = Bn254::g1_scalar_mul(point, s);
         let our_aff = g1_to_affine(our);
 
-        let ark_point = ArkG1::rand(&mut rng);
+        // Reconstruct the same arkworks point from the coordinates we generated
+        let ark_point = ArkG1::new_unchecked(u256_to_ark_fq(point.x), u256_to_ark_fq(point.y));
         let ark_res = ark_point * u256_to_ark_fr(s);
         let ark_aff = ark_res.into_affine();
 
@@ -313,7 +314,7 @@ proptest! {
         let our = point.double();
         let our_aff = g1_to_affine(our);
 
-        let ark_point = ArkG1::rand(&mut rng);
+        let ark_point = ArkG1::new_unchecked(u256_to_ark_fq(point.x), u256_to_ark_fq(point.y));
         let ark_res = ark_point.double();
         let ark_aff = ark_res.into_affine();
 
@@ -340,7 +341,7 @@ proptest! {
             }
         };
 
-        let ark_point = ArkG1::rand(&mut rng);
+        let ark_point = ArkG1::new_unchecked(u256_to_ark_fq(point.x), u256_to_ark_fq(point.y));
         let ark_neg = -ark_point;
         let ark_aff = ark_neg.into_affine();
 
@@ -478,6 +479,11 @@ fn random_g2_point(rng: &mut StdRng) -> G2Projective {
     }
 }
 
+/// Convert our Fq2 representation (real, imag) to arkworks Fq2.
+fn arkworks_fq2(z: (u256, u256)) -> ark_bn254::Fq2 {
+    ark_bn254::Fq2::new(u256_to_ark_fq(z.0), u256_to_ark_fq(z.1))
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(16))]
 
@@ -494,7 +500,10 @@ proptest! {
         let our = Bn254::g2_scalar_mul(point, s);
         let (our_x, our_y) = g2_to_affine(our);
 
-        let ark_point = ArkG2::rand(&mut rng);
+        // Reconstruct the same arkworks point from the coordinates we generated
+        let ark_x = arkworks_fq2(point.x);
+        let ark_y = arkworks_fq2(point.y);
+        let ark_point = ArkG2::new_unchecked(ark_x, ark_y);
         let ark_res = ark_point * u256_to_ark_fr(s);
         let ark_aff = ark_res.into_affine();
         let ark_x = (ark_fq_to_u256(ark_aff.x.c0), ark_fq_to_u256(ark_aff.x.c1));
@@ -518,8 +527,8 @@ proptest! {
         let our = p1.add(&p2);
         let (our_x, our_y) = g2_to_affine(our);
 
-        let ark_p1 = ArkG2::rand(&mut rng1);
-        let ark_p2 = ArkG2::rand(&mut rng2);
+        let ark_p1 = ArkG2::new_unchecked(arkworks_fq2(p1.x), arkworks_fq2(p1.y));
+        let ark_p2 = ArkG2::new_unchecked(arkworks_fq2(p2.x), arkworks_fq2(p2.y));
         let ark_res = ark_p1 + ark_p2;
         let ark_aff = ark_res.into_affine();
         let ark_x = (ark_fq_to_u256(ark_aff.x.c0), ark_fq_to_u256(ark_aff.x.c1));
@@ -540,7 +549,7 @@ proptest! {
         let our = point.double();
         let (our_x, our_y) = g2_to_affine(our);
 
-        let ark_point = ArkG2::rand(&mut rng);
+        let ark_point = ArkG2::new_unchecked(arkworks_fq2(point.x), arkworks_fq2(point.y));
         let ark_res = ark_point.double();
         let ark_aff = ark_res.into_affine();
         let ark_x = (ark_fq_to_u256(ark_aff.x.c0), ark_fq_to_u256(ark_aff.x.c1));
@@ -565,7 +574,7 @@ proptest! {
             (x, (Bn254::sub_fq(u256::from(0u8), y.0), Bn254::sub_fq(u256::from(0u8), y.1)))
         };
 
-        let ark_point = ArkG2::rand(&mut rng);
+        let ark_point = ArkG2::new_unchecked(arkworks_fq2(point.x), arkworks_fq2(point.y));
         let ark_neg = -ark_point;
         let ark_aff = ark_neg.into_affine();
         let ark_x = (ark_fq_to_u256(ark_aff.x.c0), ark_fq_to_u256(ark_aff.x.c1));
