@@ -1,9 +1,14 @@
 "use client";
 
 import React, { useState, useEffect } from "react";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { VersionSelector } from "./version-selector/VersionSelector";
-import { SearchModal } from "./SearchModal";
+
+const SearchModal = dynamic(
+  () => import("./SearchModal").then((mod) => mod.SearchModal),
+  { ssr: false }
+);
 
 interface NavbarProps {
   onToggleSidebar: () => void;
@@ -11,12 +16,18 @@ interface NavbarProps {
 
 export function Navbar({ onToggleSidebar }: NavbarProps) {
   const [isSearchOpen, setIsSearchOpen] = useState(false);
+  const [hasOpenedSearch, setHasOpenedSearch] = useState(false);
+
+  const openSearch = () => {
+    setHasOpenedSearch(true);
+    setIsSearchOpen(true);
+  };
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
-        setIsSearchOpen(true);
+        openSearch();
       }
     };
 
@@ -59,7 +70,7 @@ export function Navbar({ onToggleSidebar }: NavbarProps) {
         {/* Center: DocSearch (desktop) */}
         <div className="hidden md:flex flex-1 max-w-md mx-8">
           <button
-            onClick={() => setIsSearchOpen(true)}
+            onClick={openSearch}
             className="relative w-full group flex items-center pl-10 pr-4 py-2 text-sm bg-neutral-50 dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl text-neutral-400 dark:text-neutral-500 hover:text-black dark:hover:text-white hover:border-neutral-300 dark:hover:border-neutral-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-black dark:focus-visible:ring-white transition-all duration-200"
             aria-label="Search documentation"
           >
@@ -101,7 +112,9 @@ export function Navbar({ onToggleSidebar }: NavbarProps) {
         </div>
       </div>
 
-      <SearchModal isOpen={isSearchOpen} onClose={() => setIsSearchOpen(false)} />
+      {hasOpenedSearch && (
+        <SearchModal isOpen={isSearchOpen} onClose={() => setIsSearchOpen(false)} />
+      )}
     </header>
   );
 }
