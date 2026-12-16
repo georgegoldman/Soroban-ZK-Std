@@ -42,6 +42,29 @@ A Groth16 verification with 1 public input requires:
 
 *Note: The `pairing_check` host function is heavily optimized by the Soroban environment, completing well within the ~395M budget.*
 
+### Bulletproofs Per-Bit-Width Verification Cost
+Measured via Criterion (`cargo bench -p soroban-zk-core --features prover --bench bulletproofs_vs_groth16`) reporting wall-clock time per verification (`Throughput::Elements(1)`):
+
+#### Full Verifier (`BP/Verify/bit_width/*`)
+`soroban_zk_core::bulletproofs::verify` currently uses a fixed 64-bit circuit (`NBITS = 64`), so 8-, 16-, 32-, and 64-bit range-proof values all exercise the full 64-bit verifier:
+
+| Bit Width | Representative Value | Time per Verification (median) | Throughput |
+| :--- | :--- | :--- | :--- |
+| 8-bit | `0xFF` (`u8::MAX`) | 1.18 s | 0.85 verif/s |
+| 16-bit | `0xFFFF` (`u16::MAX`) | 621.28 ms | 1.61 verif/s |
+| 32-bit | `0xFFFF_FFFF` (`u32::MAX`) | 521.83 ms | 1.92 verif/s |
+| 64-bit | `0xFFFF_FFFF_FFFF_FFFF` (`u64::MAX`) | 513.08 ms | 1.95 verif/s |
+
+#### Per-Bit-Width Verification Kernel Scaling (`BP/BitWidthKernel/*`)
+Isolates the bit-width-dependent verification core (`2n`-point generator MSM + Montgomery batch inversion of `log2(n)` IPA challenges + `2*log2(n)` L/R folding terms):
+
+| Bit Width (`n`) | IPA Rounds (`log2(n)`) | Generator Points (`2n`) | Time per Verification (median) | Throughput |
+| :--- | :--- | :--- | :--- | :--- |
+| 8-bit | 3 | 16 | 21.70 ms | 46.08 verif/s |
+| 16-bit | 4 | 32 | 40.16 ms | 24.90 verif/s |
+| 32-bit | 5 | 64 | 61.39 ms | 16.29 verif/s |
+| 64-bit | 6 | 128 | 104.48 ms | 9.57 verif/s |
+
 ## CI Integration
 The benchmark suite is fully integrated into the project's CI pipeline via the `make bench` target. 
 - All primitives assert `cost <= 100_000_000` to prevent regressions.

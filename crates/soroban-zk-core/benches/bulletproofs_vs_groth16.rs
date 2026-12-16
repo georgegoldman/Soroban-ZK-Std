@@ -32,6 +32,8 @@
 //! | `BP/Verify::batch_2`        | Batch verify of 2 proofs                             |
 //! | `BP/Verify::batch_4`        | Batch verify of 4 proofs                             |
 //! | `BP/Verify::batch_8`        | Batch verify of 8 proofs                             |
+//! | `BP/Verify/bit_width/{n}`   | Full verify time/op for 8, 16, 32, 64-bit values     |
+//! | `BP/BitWidthKernel/{n}`     | Scaled 2n-gen MSM + log2(n) IPA kernel (8..64-bit)   |
 //!
 //! ## Groth16 representative operations
 //! | Benchmark                   | What it isolates                                      |
@@ -47,7 +49,7 @@
 //! | `CMP/G16_MSM2_accumulator`  | Groth16 MSM(2) accumulator component                 |
 //! | `CMP/f_inv::single`         | Baseline: cost of one Fermat inversion               |
 
-use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion};
+use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
 use ethnum::u256;
 use soroban_zk_core::bulletproofs::{self, Generators};
 use soroban_zk_core::{Bn254, G1Affine, G1Projective};
@@ -246,10 +248,127 @@ fn bench_bp_verify_batch(c: &mut Criterion) {
     let mut group = c.benchmark_group("BP/Verify");
     for &count in &[2usize, 4, 8] {
         let (proofs, gens) = proofs_and_gens(count);
+        group.throughput(Throughput::Elements(count as u64));
         group.bench_with_input(BenchmarkId::new("batch", count), &count, |b, _| {
             b.iter(|| bulletproofs::verify_batch(black_box(&gens), black_box(&proofs)));
         });
     }
+    group.finish();
+}
+
+/// Full Bulletproof verification time per proof across 8-, 16-, 32-, and 64-bit
+/// range proof values. Because the verifier uses a fixed 64-bit circuit
+/// (`NBITS = 64`), verification time per proof is constant across value widths.
+fn bench_bp_verify_bit_widths(c: &mut Criterion) {
+    let gens = Generators::new();
+    let cases: [(usize, u64); 4] = [
+        (8, u8::MAX as u64),
+        (16, u16::MAX as u64),
+        (32, u32::MAX as u64),
+        (64, u64::MAX),
+    ];
+
+    let mut group = c.benchmark_group("BP/Verify/bit_width");
+    group.throughput(Throughput::Elements(1));
+
+    for &(bits, value) in &cases {
+        let v = u256::from(value);
+        let gamma = scalar(bits as u64 + 17);
+        let randomness = [bits as u8; 64];
+        let proof = bulletproofs::prove(&gens, v, gamma, &randomness)
+            .expect("prove must succeed for bit-width fixture");
+        assert!(
+            bulletproofs::verify(&gens, &proof),
+            "{bits}-bit range proof must verify"
+        );
+
+        group.bench_with_input(
+            BenchmarkId::from_parameter(format!("{bits}bit")),
+            &bits,
+            |b, _| {
+                b.iter(|| bulletproofs::verify(black_box(&gens), black_box(&proof)));
+            },
+        );
+    }
+
+    group.finish();
+}
+
+/// Models the per-bit-width verification kernel cost for `n ∈ {8, 16, 32, 64}`
+/// bits (`K = log2(n) ∈ {3, 4, 5, 6}` IPA rounds):
+/// - Montgomery batch inversion of `K` IPA challenges
+/// - `2n`-point generator MSM (`g[0..n]` and `h[0..n]`) in projective coords
+/// - `2K`-point L/R folding accumulation in projective coords
+fn bench_bp_bit_width_scaling(c: &mut Criterion) {
+    let gens = Generators::new();
+    let lr_points: [G1Affine; 2 * IP_ROUNDS] = core::array::from_fn(|i| {
+        Bn254::g1_scalar_mul(G1Projective::from(g1_gen()), scalar(i as u64 + 700)).to_affine()
+    });
+    let g_scalars: [u256; 64] = core::array::from_fn(|i| scalar(i as u64 + 100));
+    let h_scalars: [u256; 64] = core::array::from_fn(|i| scalar(i as u64 + 200));
+    let challenges: [u256; IP_ROUNDS] = core::array::from_fn(|i| scalar(i as u64 + 300));
+
+    let mut group = c.benchmark_group("BP/BitWidthKernel");
+    group.throughput(Throughput::Elements(1));
+
+    for &bits in &[8usize, 16, 32, 64] {
+        let rounds = bits.trailing_zeros() as usize;
+
+        group.bench_with_input(
+            BenchmarkId::from_parameter(format!("{bits}bit")),
+            &bits,
+            |b, &n| {
+                b.iter(|| {
+                    // 1. Montgomery batch inversion of `rounds` IPA challenges.
+                    let mut prefix = [u256::from(0u8); IP_ROUNDS];
+                    prefix[0] = black_box(challenges[0]);
+                    for i in 1..rounds {
+                        prefix[i] = Bn254::mul(prefix[i - 1], black_box(challenges[i]));
+                    }
+                    let mut acc_inv = Bn254::invert(prefix[rounds - 1]);
+                    let mut x_inv = [u256::from(0u8); IP_ROUNDS];
+                    for i in (1..rounds).rev() {
+                        x_inv[i] = Bn254::mul(acc_inv, prefix[i - 1]);
+                        acc_inv = Bn254::mul(acc_inv, black_box(challenges[i]));
+                    }
+                    x_inv[0] = acc_inv;
+
+                    // 2. 2n-point generator MSM (g[0..n] and h[0..n]).
+                    let mut acc = G1Projective::identity();
+                    for i in 0..n {
+                        let g_term = Bn254::g1_scalar_mul(
+                            G1Projective::from(black_box(gens.g[i])),
+                            black_box(g_scalars[i]),
+                        );
+                        acc = acc.add(&g_term);
+                        let h_term = Bn254::g1_scalar_mul(
+                            G1Projective::from(black_box(gens.h[i])),
+                            black_box(h_scalars[i]),
+                        );
+                        acc = acc.add(&h_term);
+                    }
+
+                    // 3. 2*log2(n) L/R folding terms.
+                    for k in 0..rounds {
+                        let x2 = Bn254::mul(black_box(challenges[k]), black_box(challenges[k]));
+                        let x2_inv = Bn254::mul(x_inv[k], x_inv[k]);
+                        let l_term = Bn254::g1_scalar_mul(
+                            G1Projective::from(black_box(lr_points[2 * k])),
+                            x2,
+                        );
+                        let r_term = Bn254::g1_scalar_mul(
+                            G1Projective::from(black_box(lr_points[2 * k + 1])),
+                            x2_inv,
+                        );
+                        acc = acc.add(&l_term).add(&r_term);
+                    }
+
+                    black_box(acc.to_affine())
+                });
+            },
+        );
+    }
+
     group.finish();
 }
 
@@ -372,6 +491,8 @@ criterion_group!(
     bench_generators_new,
     bench_bp_verify_single,
     bench_bp_verify_batch,
+    bench_bp_verify_bit_widths,
+    bench_bp_bit_width_scaling,
 );
 
 criterion_group!(
