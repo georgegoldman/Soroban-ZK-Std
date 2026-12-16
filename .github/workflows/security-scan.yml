@@ -37,6 +37,11 @@ jobs:
       - name: Scan PR Tree for Hidden Payloads & Dropper Files (trusted scanner)
         run: python3 .trusted/scripts/check-malware.py --root "$GITHUB_WORKSPACE"
 
+      - name: Run Malware Scanner Pytest Suite
+        run: |
+          python3 -m pytest --version >/dev/null 2>&1 || python3 -m pip install --quiet pytest
+          python3 -m pytest scripts/tests
+
       - name: Flag build / dependency / CI file changes for review (advisory)
         if: github.event_name == 'pull_request'
         run: |
