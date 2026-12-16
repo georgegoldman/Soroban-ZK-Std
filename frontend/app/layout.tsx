@@ -31,6 +31,9 @@ export default function RootLayout({
     // suppressHydrationWarning is required by next-themes on the html tag
     <html lang="en" className="scroll-smooth" suppressHydrationWarning>
       <body>
+        <a href="#main-content" className="skip-link">
+          Skip to content
+        </a>
         <ThemeProvider
           attribute="class"
           defaultTheme="light"
