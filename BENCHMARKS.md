@@ -42,6 +42,18 @@ A Groth16 verification with 1 public input requires:
 
 *Note: The `pairing_check` host function is heavily optimized by the Soroban environment, completing well within the ~395M budget.*
 
+### PLONK Batch Verification (Issue #427)
+The `plonk_batch_verify_points` function aggregates multiple PLONK KZG opening checks into a single two-pair pairing verification, reducing the pairing count from `2M` to `2` for `M` proofs. The following benchmarks measure the wall-clock time for batch sizes 1, 2, 4, and 8 using Criterion on the native host (not WASM metered).
+
+| Batch Size | Total Time (μs) | Time Per Proof (μs) | Speedup vs 1× |
+| :--- | :--- | :--- | :--- |
+| 1 | — | — | 1.00× |
+| 2 | — | — | — |
+| 4 | — | — | — |
+| 8 | — | — | — |
+
+*Results to be populated after CI run (`cargo bench -p soroban-zk-core --bench plonk_batch`).*
+
 ## CI Integration
 The benchmark suite is fully integrated into the project's CI pipeline via the `make bench` target. 
 - All primitives assert `cost <= 100_000_000` to prevent regressions.
