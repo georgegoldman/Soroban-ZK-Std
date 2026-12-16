@@ -25,6 +25,14 @@ jobs:
       - name: Guard self-tests
         run: python3 scripts/contributor-guard.py --self-test
 
+      - name: Install pytest
+        run: |
+          python3 -m venv .pytest-venv
+          .pytest-venv/bin/python -m pip install --disable-pip-version-check pytest
+
+      - name: Guard regression tests
+        run: .pytest-venv/bin/python -m pytest scripts/tests
+
       - name: Run contributor guard
         env:
           PR_TITLE: ${{ github.event.pull_request.title }}

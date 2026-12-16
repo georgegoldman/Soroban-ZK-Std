@@ -186,8 +186,37 @@ def check_added_lines(diff_text, rep):
 # Git plumbing
 # --------------------------------------------------------------------------
 
+class GitError(RuntimeError):
+    """Raised when git cannot resolve a usable base commit."""
+
+
 def git(*args):
     return subprocess.run(["git", *args], check=True, capture_output=True, text=True).stdout
+
+
+def resolve_base(base):
+    """Return a commit SHA for `base`, falling back when the ref is stale.
+
+    CI passes the PR base SHA from the event payload. That SHA can become
+    unknown locally after the base branch is rebased or force-pushed. Try the
+    requested ref first, then the base side of the PR merge commit (HEAD^1 on
+    GitHub's pull_request checkout), then the usual base branch refs.
+    """
+    candidates = []
+    if base:
+        candidates.append(base)
+    candidates.extend(["HEAD^1", "origin/main", "origin/master", "main"])
+    for ref in candidates:
+        try:
+            out = git("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")
+        except subprocess.CalledProcessError:
+            continue
+        sha = out.strip()
+        if sha:
+            return sha
+    raise GitError(
+        f"could not resolve base ref {base!r} (tried: {', '.join(candidates)})"
+    )
 
 
 def changed_files(base):
@@ -212,6 +241,11 @@ def run(base):
     body = os.environ.get("PR_BODY")
     assoc = os.environ.get("PR_AUTHOR_ASSOCIATION", "NONE")
     author = os.environ.get("PR_AUTHOR_LOGIN", "")
+    try:
+        base = resolve_base(base)
+    except GitError as exc:
+        rep.fail(str(exc))
+        return rep.emit()
     if title:
         check_title(title, rep)
     else:  # local run: lint the commit subjects instead (advisory)
