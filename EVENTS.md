@@ -7,6 +7,7 @@ This document describes the structured event system for ZK proof verification fa
 ## Motivation
 
 Previously, ZK proof verification failures provided minimal information:
+
 - Simple success/failure boolean
 - Generic error types without context
 - No indication of which specific constraint failed
@@ -129,6 +130,7 @@ Events are published with the following topics for easy filtering:
 ```
 
 For example:
+
 - `("zk_verification", "groth16", true)` - successful Groth16 verification
 - `("zk_verification", "groth16", false)` - failed Groth16 verification
 
@@ -137,6 +139,7 @@ For example:
 The verification process emits events at the following stages:
 
 ### 1. Anti-Replay Check
+
 **When**: Before expensive verification operations  
 **Purpose**: Detect previously verified proofs  
 **Event**: Emitted if proof has already been verified
@@ -147,6 +150,7 @@ Context: "Proof already verified"
 ```
 
 ### 2. Verifying Key Load
+
 **When**: Loading VK from persistent storage  
 **Purpose**: Ensure VK exists and is accessible  
 **Event**: Emitted if VK is missing or corrupt
@@ -157,6 +161,7 @@ Context: "VK not found in storage"
 ```
 
 ### 3. Proof Deserialization
+
 **When**: Decoding proof bytes into curve points  
 **Purpose**: Validate proof structure and encoding  
 **Event**: Emitted if proof bytes are malformed
@@ -168,6 +173,7 @@ Additional: byte_offset, invalid_point
 ```
 
 ### 4. Public Inputs Validation
+
 **When**: Checking field element bounds  
 **Purpose**: Ensure inputs are valid BN254 scalars  
 **Event**: Emitted if any input exceeds the field modulus
@@ -179,6 +185,7 @@ Additional: invalid_input_index (which input failed)
 ```
 
 ### 5. Curve Validation
+
 **When**: Validating curve points are in correct subgroup  
 **Purpose**: Prevent invalid-curve and small-subgroup attacks  
 **Event**: Emitted if points are off-curve or invalid
@@ -189,6 +196,7 @@ Context: Point not on curve or not in prime-order subgroup
 ```
 
 ### 6. Pairing Check
+
 **When**: Computing the multi-pairing equation  
 **Purpose**: Cryptographic verification of the proof  
 **Event**: Emitted if pairing check fails or returns false
@@ -199,6 +207,7 @@ Context: "e(A,B) * e(-alpha,beta) * e(-acc,gamma) * e(-C,delta) != 1"
 ```
 
 ### 7. Nullifier Recording
+
 **When**: Recording proof to prevent replay (post-verification)  
 **Purpose**: Enforce anti-replay protection  
 **Event**: Emitted if storage write fails
@@ -339,6 +348,7 @@ const groth16Events = events.filter(e =>
 ### Debugging Common Issues
 
 #### Invalid Field Element
+
 ```rust
 // Event indicates which input failed
 failure_stage: PublicInputsValidation
@@ -349,6 +359,7 @@ description: "One or more public inputs exceed the BN254 scalar field modulus"
 ```
 
 #### Proof Deserialization Error
+
 ```rust
 // Event provides specific context
 failure_stage: ProofDeserialization
@@ -359,6 +370,7 @@ description: "Proof or point data could not be deserialized"
 ```
 
 #### Pairing Check Failed
+
 ```rust
 // Event explains the mathematical failure
 failure_stage: PairingCheck
@@ -391,12 +403,14 @@ The new event system is fully backward compatible:
 ### From Legacy Events
 
 **Before:**
+
 ```rust
 #[allow(deprecated)]
 env.events().publish((sender, receiver), "ZK Proof Verified");
 ```
 
 **After:**
+
 ```rust
 use soroban_zk_std::events::{ZkVerificationEvent, publish_verification_event};
 

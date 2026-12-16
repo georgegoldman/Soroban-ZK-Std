@@ -135,7 +135,7 @@ All documentation files in `docs/` (and subdirectories, **except** `specs/`) **m
 
 **Examples:**
 
-```
+```text
 ✅ docs/tutorials/getting-started.mdx
 ✅ docs/guides/installation.mdx
 ✅ docs/math/rescue.mdx
@@ -154,7 +154,7 @@ Files in `specs/` **may** remain `.md`.
 
 **Examples:**
 
-```
+```text
 ✅ specs/pairing-proof.md
 ✅ specs/poseidon2-spec.md
 ```
@@ -180,9 +180,10 @@ Before opening a PR that touches docs, run:
 
 ```bash
 bash scripts/check-doc-extensions.sh
+npx markdownlint-cli2 "*.md"
 ```
 
-This script traverses `docs/`, skips `specs/`, and exits non-zero if any forbidden `.md` file is found. CI runs the same check on every pull request.
+`scripts/check-doc-extensions.sh` traverses `docs/`, skips `specs/`, and exits non-zero if any forbidden `.md` file is found. `npx markdownlint-cli2 "*.md"` lints all top-level Markdown files against `.markdownlint.json` (pass `--fix` to auto-fix mechanical formatting issues). CI runs both checks on every pull request.
 
 ---
 
