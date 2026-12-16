@@ -736,6 +736,37 @@ mod tests {
         });
     }
 
+    /// #901: a depth-2 tree holds exactly `2^2 = 4` leaves; the 5th insert
+    /// is rejected with the documented error and leaves the tree untouched.
+    #[test]
+    fn depth_two_tree_rejects_fifth_leaf() {
+        let e = env();
+        let id = e.register(crate::ZkContract, ());
+        e.as_contract(&id, || {
+            let tree = IncrementalMerkleTree::<2>::new(&e, 9).unwrap();
+            assert_eq!(tree.capacity(), 4);
+
+            for i in 0..4u64 {
+                assert_eq!(tree.insert_leaf(&leaf(&e, i)).unwrap(), i);
+            }
+            assert_eq!(tree.next_index().unwrap(), 4);
+            let full_root = tree.current_root().unwrap();
+
+            // The 5th insert fails with the error documented on `insert_leaf`.
+            assert_eq!(tree.insert_leaf(&leaf(&e, 4)), Err(ZkError::InvalidInput));
+            assert_eq!(tree.next_index().unwrap(), 4);
+            assert_eq!(tree.current_root().unwrap(), full_root);
+
+            // Retrying keeps failing the same way and never moves the state.
+            for i in 5..8u64 {
+                assert_eq!(tree.insert_leaf(&leaf(&e, i)), Err(ZkError::InvalidInput));
+            }
+            assert_eq!(tree.next_index().unwrap(), 4);
+            assert_eq!(tree.current_root().unwrap(), full_root);
+            assert_eq!(tree.capacity(), 4);
+        });
+    }
+
     #[test]
     fn root_history_window_wraps_around() {
         let e = env();
