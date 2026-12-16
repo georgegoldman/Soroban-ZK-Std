@@ -209,13 +209,14 @@ mod tests {
     }
 
     #[test]
-    fn sensitive_vec_zeroes_on_drop() {
+    fn sensitive_vec_zero_clears_elements_and_preserves_length() {
         use sensitive_vec::SensitiveVec;
         extern crate alloc;
         use alloc::vec;
 
         let v: alloc::vec::Vec<u32> = vec![0xDEAD_BEEFu32; 4];
         let mut guard = SensitiveVec::new(v);
+        let original_len = guard.as_slice().len();
         assert_eq!(guard.as_slice(), &[0xDEAD_BEEFu32; 4]);
         // Verify volatile wipe zeroes every element while the allocation is live
         // (avoids reading allocator freelist/tcache metadata after `free`).
@@ -225,7 +226,31 @@ mod tests {
             &[0u32; 4],
             "SensitiveVec::zero must wipe all elements"
         );
+        assert_eq!(guard.as_slice().len(), original_len);
         // Also exercise `Drop` so Miri verifies the destructor path.
         drop(guard);
+    }
+
+    #[test]
+    fn sensitive_vec_as_slice_reflects_zeroing() {
+        use sensitive_vec::SensitiveVec;
+        extern crate alloc;
+        use alloc::vec;
+
+        let mut guard = SensitiveVec::new(vec![1u32, 2, 3]);
+        assert_eq!(guard.as_slice(), &[1u32, 2, 3]);
+        guard.zero();
+        assert_eq!(guard.as_slice(), &[0u32, 0, 0]);
+    }
+
+    #[test]
+    fn sensitive_vec_zero_handles_empty_vec() {
+        use sensitive_vec::SensitiveVec;
+        extern crate alloc;
+        use alloc::vec;
+
+        let mut guard = SensitiveVec::<u32>::new(vec![]);
+        guard.zero();
+        assert!(guard.as_slice().is_empty());
     }
 }
