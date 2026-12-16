@@ -1,5 +1,4 @@
-//! Bulletproofs-style 64-bit range proof verifier & batch validation.
-//! Bulletproofs-style 64-bit range proof verifier & batch validation.
+//! Bulletproofs-style 64-bit range proof verifier and batch validation.
 //!
 //! This module implements the Inner-Product Argument (IPA) at the core of
 //! Bulletproofs and a 64-bit range-proof verification engine tailored for the
@@ -7,14 +6,112 @@
 //! fixed-size arrays so the inner-product reduction scales strictly
 //! logarithmically (`O(log n)`) without deep recursion.
 //!
-//! Generators are derived through a deterministic hash-to-curve so that no
-//! discrete logarithm between the commitment base `G`, the blinding base `H`
-//! and the vector generators `g`/`h` is known (soundness requirement).
+//! # Parameters, Supported Range Sizes, and Aggregation Limits
 //!
-//! The Fiat-Shamir transcript uses a Poseidon2 sponge over BN254 Fr (t=3,
-//! d=5, rate=2) as the challenge oracle, compatible with CAP-0075. The batch
-//! weight oracle (`verify_batch`) uses SHA-256 for collision-resistant
-//! per-proof weight derivation.
+//! | Parameter | Value | Description |
+//! |-----------|-------|-------------|
+//! | Bit width (`NBITS`) | `64` | Fixed range width; proves `0 <= v < 2^64` ([`TWO64`]). |
+//! | IPA rounds | `6` (`log2(64)`) | Folding steps in [`InnerProductProof`] (`6` `L` points, `6` `R` points, `2` final scalars). |
+//! | Values per proof | `1` | Each [`RangeProof`] attests to a single Pedersen commitment `V = v*G + gamma*H`. |
+//! | Slice batch limit ([`verify_batch`]) | Unbounded `&[RangeProof]` | Collapses `m` proofs into one flat MSM over shared generators `g[0..64]`, `h[0..64]`. |
+//! | Context batch limit ([`BatchVerifyContext`]) | [`MAX_BATCH`] (`32`) | Fixed-capacity stack accumulator sized for Soroban's 64 KB WASM stack. |
+//!
+//! - **Range bounds**: Only 64-bit unsigned ranges (`0 <= v < 2^64`) are
+//!   supported; arbitrary bit widths and multi-value aggregated single proofs
+//!   (proving `m` values inside one IPA) are not implemented. When the
+//!   `prover` feature is enabled, `prove` rejects `v >= 2^64` with
+//!   `ZkError::InvalidInput`.
+//! - **Batch aggregation**: Multiple independent 64-bit [`RangeProof`]s
+//!   sharing the same [`Generators`] can be verified together via
+//!   [`verify_batch`] (flat-MSM optimization from Bünz et al. 2018,
+//!   Appendix A.2) or incrementally via [`BatchVerifyContext`] (up to
+//!   [`MAX_BATCH`] = `32` proofs per context). An empty batch trivially
+//!   returns `true`.
+//!
+//! # Security and Soundness Assumptions
+//!
+//! Soundness and zero-knowledge of this implementation rely on the following
+//! cryptographic assumptions:
+//!
+//! 1. **Discrete Logarithm Problem (DLP) on BN254 `G1`**:
+//!    - Arithmetic operates over the BN254 `G1` curve (`y^2 = x^3 + 3` over
+//!      `Fq`, prime-order scalar field `Fr`, cofactor `1`).
+//!    - Pedersen commitments `V = v*G + gamma*H` are computationally binding
+//!      and perfectly hiding under the DLP assumption in `G1`.
+//!    - **Transparent generator derivation**: `G` is the standard BN254 `G1`
+//!      generator `(1, 2)`. The blinding base `H` (`h_blind`) and vector
+//!      generators `g[0..64]` and `h[0..64]` are derived deterministically via
+//!      try-and-increment hash-to-curve using Poseidon2 (`hash_to_fq`) over
+//!      `tag || index_be32` (`tag` in `{b'g', b'h', b'H'}`). Because no party
+//!      knows any non-trivial discrete-logarithm relation among `G`, `H`,
+//!      `g_i`, and `h_i`, no trusted setup is required.
+//! 2. **Random Oracle Model (Fiat-Shamir heuristic)**:
+//!    - Non-interactive soundness of the range proof and IPA holds in the
+//!      Random Oracle Model (ROM), instantiated with a Poseidon2 sponge over
+//!      BN254 `Fr` (`t = 3`, `d = 5`, `rate = 2`, compatible with CAP-0075).
+//!    - Batch verification soundness relies on the ROM for both the Poseidon2
+//!      batch-seed sponge and SHA-256 weight expansion: a batch containing at
+//!      least one invalid proof passes with probability at most `m / |Fr|`.
+//! 3. **Canonical Input Validation**:
+//!    - [`validate_proof`] runs before any transcript absorption or group
+//!      arithmetic in both [`verify`] and [`verify_batch`]. It rejects
+//!      off-curve or identity points (`Bn254::is_valid_g1`; cofactor `1`
+//!      implies curve membership is sufficient for subgroup membership) and
+//!      non-canonical scalars (`>= Bn254::FR_MODULUS`), preventing malleability
+//!      and invalid-curve attacks.
+//! 4. **Blinding Entropy (Prover)**:
+//!    - Zero-knowledge requires fresh, unpredictable 64-byte CSPRNG entropy
+//!      for every call to `prove`; reusing randomness leaks witness data.
+//!
+//! # Fiat-Shamir Transcript Layout
+//!
+//! All scalar challenges squeezed from the Poseidon2 sponge pass through a
+//! rejection loop that skips `0`, guaranteeing every challenge is invertible
+//! in `Fr`.
+//!
+//! ## Single-Proof Transcript
+//!
+//! Enforced at compile time by the typestate chain
+//! [`TranscriptInit`] -> [`TranscriptPhase2`] -> [`TranscriptIPAInit`] ->
+//! [`TranscriptIPA`]:
+//!
+//! 1. **Domain separation** (`TranscriptInit::new`):
+//!    - Absorb `hash_to_fq(b"soroban-bp-v1")`.
+//! 2. **Phase 1** (`TranscriptInit::commit_phase1`):
+//!    - Absorb `[V.x, V.y, A.x, A.y, S.x, S.y]`.
+//!    - Squeeze non-zero challenge `y`, then non-zero challenge `z`.
+//! 3. **Phase 2** (`TranscriptPhase2::commit_phase2`):
+//!    - Absorb `[T1.x, T1.y, T2.x, T2.y]`.
+//!    - Squeeze non-zero challenge `x`.
+//! 4. **IPA initialization** (`TranscriptIPAInit::init_ipa`):
+//!    - Absorb `[P0.x, P0.y]`, where `P0` is the reconstructed inner-product
+//!      commitment point.
+//! 5. **IPA folding rounds** (`TranscriptIPA::challenge_round`, for `round = 0..6`):
+//!    - Absorb `[L[round].x, L[round].y, R[round].x, R[round].y]`.
+//!    - Absorb `round` (as a `u256` field element).
+//!    - Squeeze non-zero round challenge `x_round`.
+//!
+//! ## Batch-Weight Transcript (`verify_batch`)
+//!
+//! To prevent adaptive weight-cancellation attacks, [`BatchTranscript`]
+//! commits to **every** point and scalar of **every** proof in the batch
+//! before any weight is derived. Each absorbed element is prefixed with a
+//! type tag (`0x01` = point, `0x02` = scalar, `0x03` = proof index) so
+//! values from different slots cannot collide:
+//!
+//! 1. **Domain separation** (`BatchTranscript::new`):
+//!    - Absorb `hash_to_fq(b"soroban-bp-batch")`.
+//! 2. **Per-proof absorption** (for `j = 0..m`):
+//!    - Index: `[0x03, j]`.
+//!    - Commitments `V`, `A`, `S`, `T1`, `T2`: `[0x01, p.x, p.y]` each.
+//!    - Scalars `taux`, `mu`, `t_hat`: `[0x02, s]` each.
+//!    - IPA round points (for `k = 0..6`): `ip_proof.l[k]`, `ip_proof.r[k]`
+//!      as `[0x01, p.x, p.y]` each.
+//!    - Final IPA scalars `ip_proof.a`, `ip_proof.b`: `[0x02, s]` each.
+//! 3. **Per-proof weight expansion**:
+//!    - Squeeze non-zero `base` from the Poseidon2 sponge.
+//!    - Derive each proof's weight as
+//!      `r_j = u256::from_be_bytes(SHA-256(base.to_be_bytes() || (j as u32).to_be_bytes())) mod Fr`.
 
 #![allow(clippy::needless_range_loop)]
 
