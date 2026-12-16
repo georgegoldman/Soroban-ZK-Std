@@ -16,6 +16,11 @@ pub const VERIFICATION_EVENT_SCHEMA_VERSION: u32 = 1;
 ///
 /// This structured event provides detailed information about verification
 /// attempts, including success/failure status and specific failure details.
+/// Consumers should use `schema_version` to identify the payload format. Any
+/// incompatible change to the published topics, payload, or its meaning requires
+/// bumping [`VERIFICATION_EVENT_SCHEMA_VERSION`]. See the
+/// [event schema versioning policy](https://github.com/georgegoldman/Soroban-ZK-Std/blob/main/EVENTS.md#schema-versioning-policy)
+/// before changing this type or its published topics.
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ZkVerificationEvent {
