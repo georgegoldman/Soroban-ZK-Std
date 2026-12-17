@@ -267,6 +267,16 @@ fn div_rem(mut a: Bignum, b: Bignum) -> (Bignum, Bignum) {
         a.limbs[a.len] = eth_u256::ZERO;
         a.len += 1;
     }
+    // Pad one extra zero digit on top. Without it, when the dividend's top
+    // limb is at least the divisor's top limb (for example
+    // `(2^64 + 1) * (p - 1)` for the P-256 prime, whose quotient is exactly
+    // `2^64`), the true quotient needs one more digit than `m + 1` and the
+    // first estimated digit saturates below the base, giving a wrong
+    // remainder. The extra digit lets that quotient digit be represented.
+    if a.len < MAX_LIMBS {
+        a.limbs[a.len] = eth_u256::ZERO;
+        a.len += 1;
+    }
     let m = a.len - n - 1;
 
     let mut q = Bignum::zero();
@@ -730,6 +740,7 @@ fn from_eth_v(env: &Env, v: eth_u256) -> U256 {
 mod tests {
     use super::*;
     use num_bigint::BigUint;
+    use proptest::prelude::*;
     use soroban_sdk::Env;
 
     fn env() -> Env {
@@ -1064,6 +1075,235 @@ mod tests {
                 field.inv(&env, &zero),
                 Err(ZkError::ConstraintUnsatisfied)
             ));
+        }
+    }
+    fn eth_from_limbs(limbs: [u64; 4]) -> eth_u256 {
+        let mut v = eth_u256::ZERO;
+        for limb in limbs.iter().rev() {
+            v = (v << 64) | eth_u256::from(*limb);
+        }
+        v
+    }
+
+    fn check_add_sub_mul(field: &NonNativeField, av: eth_u256, bv: eth_u256) {
+        // Check the limb arithmetic directly against num-bigint. This keeps
+        // the property/boundary matrix independent of Soroban host-object
+        // allocation; the public Fp operations are covered separately below
+        // and by the existing add_mod/sub/mul reference tests.
+        let p = field.modulus.recompose();
+        let bp = big_eth(p);
+        let a = Bignum::decompose(av);
+        let b = Bignum::decompose(bv);
+
+        let (sum, _) = add(&a, &b);
+        let sum_big = sum
+            .limbs
+            .iter()
+            .enumerate()
+            .fold(BigUint::from(0u8), |acc, (i, limb)| {
+                acc + (big_eth(*limb) << (64 * i))
+            });
+        assert_eq!(
+            sum_big,
+            big_eth(av) + big_eth(bv),
+            "raw add mismatch: a={av} b={bv} p={p}"
+        );
+        let sum_mod = if cmp(&sum, &field.modulus) == core::cmp::Ordering::Less {
+            sum
+        } else {
+            sub(&sum, &field.modulus)
+        };
+        assert_eq!(
+            sum_mod.recompose(),
+            ((big_eth(av) + big_eth(bv)) % bp.clone())
+                .to_bytes_be()
+                .iter()
+                .fold(eth_u256::ZERO, |acc, byte| {
+                    (acc << 8) | eth_u256::from(*byte)
+                }),
+            "add_mod mismatch: a={av} b={bv} p={p}"
+        );
+
+        let diff = if cmp(&a, &b) == core::cmp::Ordering::Less {
+            sub(&field.modulus, &sub(&b, &a))
+        } else {
+            sub(&a, &b)
+        };
+        assert_eq!(
+            big_eth(diff.recompose()),
+            (big_eth(av) + bp.clone() - big_eth(bv)) % bp.clone(),
+            "sub mismatch: a={av} b={bv} p={p}"
+        );
+
+        let product = mul(&a, &b);
+        let (_, remainder) = div_rem(product, field.modulus);
+        assert_eq!(
+            big_eth(remainder.recompose()),
+            (big_eth(av) * big_eth(bv)) % bp,
+            "mul mismatch: a={av} b={bv} p={p}"
+        );
+    }
+
+    fn check_public_add_sub_mul(field: &NonNativeField, av: eth_u256, bv: eth_u256) {
+        let p = field.modulus.recompose();
+        let bp = big_eth(p);
+        {
+            let env = &env();
+            let sum = field
+                .add_mod(env, &fp(env, field, av), &fp(env, field, bv))
+                .unwrap();
+            assert_eq!(
+                sum.to_u256(env),
+                u256_from_big(env, &((big_eth(av) + big_eth(bv)) % bp.clone()))
+            );
+        }
+        {
+            let env = &env();
+            let diff = field
+                .sub(env, &fp(env, field, av), &fp(env, field, bv))
+                .unwrap();
+            assert_eq!(
+                diff.to_u256(env),
+                u256_from_big(
+                    env,
+                    &((big_eth(av) + bp.clone() - big_eth(bv)) % bp.clone())
+                )
+            );
+        }
+        {
+            let env = &env();
+            let product = field
+                .mul(env, &fp(env, field, av), &fp(env, field, bv))
+                .unwrap_or_else(|e| panic!("mul error {e:?}: a={av} b={bv} p={p}"));
+            assert_eq!(
+                product.to_u256(env),
+                u256_from_big(env, &((big_eth(av) * big_eth(bv)) % bp))
+            );
+        }
+    }
+
+    #[test]
+    fn public_add_sub_mul_boundary_pairs() {
+        let env = env();
+        for field in both_fields(&env) {
+            let p = field.modulus.recompose();
+            let base_plus_one = eth_from_limbs([1, 1, 0, 0]);
+            let boundary = eth_from_limbs([u64::MAX, u64::MAX, u64::MAX, 0xffff_fffe_0000_0000]);
+            for (av, bv) in [
+                (eth_u256::ZERO, eth_u256::ZERO),
+                (p - eth_u256::ONE, p - eth_u256::ONE),
+            ] {
+                check_public_add_sub_mul(&field, av, bv);
+            }
+        }
+    }
+
+    #[test]
+    fn public_mul_base_plus_one_times_p_minus_one() {
+        let env = env();
+        for field in both_fields(&env) {
+            let p = field.modulus.recompose();
+            check_public_add_sub_mul(&field, eth_from_limbs([1, 1, 0, 0]), p - eth_u256::ONE);
+        }
+    }
+
+    #[test]
+    fn public_add_sub_mul_carry_boundary_pair() {
+        let env = env();
+        let boundary = eth_from_limbs([u64::MAX, u64::MAX, u64::MAX, 0xffff_fffe_0000_0000]);
+        for field in both_fields(&env) {
+            check_public_add_sub_mul(&field, boundary, boundary);
+        }
+    }
+
+    #[test]
+    fn add_sub_mul_carry_boundary_and_near_modulus_operands() {
+        let env = env();
+        let max = u64::MAX;
+        for field in both_fields(&env) {
+            let p = field.modulus.recompose();
+            let one = eth_u256::ONE;
+            let base = eth_from_limbs([0, 1, 0, 0]);
+            let values = [
+                eth_u256::ZERO,
+                one,
+                eth_u256::from(2u8),
+                p - one,
+                p - eth_u256::from(2u8),
+                p / eth_u256::from(2u8),
+                base - one,
+                base,
+                base + one,
+                eth_from_limbs([max, max, 0, 0]),
+                eth_from_limbs([0, 0, 1, 0]),
+                eth_from_limbs([max, max, max, 0]),
+                eth_from_limbs([0, 0, 0, 1]),
+                // Every limb is at a carry boundary while the whole value
+                // stays below both curve moduli.
+                eth_from_limbs([max, max, max, 0xffff_fffe_0000_0000]),
+                eth_from_limbs([max, 0, max, 0x7fff_ffff_ffff_ffff]),
+                eth_from_limbs([0, max, 0, 0x7fff_ffff_ffff_ffff]),
+                eth_from_limbs([max - 1, max, 1, 0xffff_fffe_ffff_ffff]),
+            ];
+            for (i, &av) in values.iter().enumerate() {
+                // Self-pairing stresses carries in every limb; pairing with
+                // zero, one, p - 1 and the mirrored value covers identity,
+                // wrap-around and asymmetric borrow/carry chains.
+                for bv in [
+                    av,
+                    eth_u256::ZERO,
+                    one,
+                    p - one,
+                    values[values.len() - 1 - i],
+                ] {
+                    check_add_sub_mul(&field, av, bv);
+                }
+            }
+        }
+    }
+
+    fn generated_operand(p: eth_u256, kind: u8, limbs: [u64; 4], delta: u64) -> eth_u256 {
+        match kind % 4 {
+            0 => eth_from_limbs(limbs) % p,
+            1 => {
+                const BOUNDARY: [u64; 8] = [
+                    0,
+                    1,
+                    2,
+                    u64::MAX,
+                    u64::MAX - 1,
+                    1 << 63,
+                    (1 << 63) - 1,
+                    0xffff_ffff_0000_0000,
+                ];
+                let boundary_limbs = limbs.map(|limb| BOUNDARY[(limb % 8) as usize]);
+                eth_from_limbs(boundary_limbs) % p
+            }
+            2 => p - eth_u256::ONE - eth_u256::from(delta % 1_000_000),
+            _ => eth_u256::from(delta % 1_000_000),
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(96))]
+
+        #[test]
+        fn add_sub_mul_match_bigint_reference(
+            use_r1 in any::<bool>(),
+            a_kind in any::<u8>(),
+            a_limbs in any::<[u64; 4]>(),
+            a_delta in any::<u64>(),
+            b_kind in any::<u8>(),
+            b_limbs in any::<[u64; 4]>(),
+            b_delta in any::<u64>(),
+        ) {
+            let env = env();
+            let fields = both_fields(&env);
+            let field = &fields[use_r1 as usize];
+            let p = field.modulus.recompose();
+            let av = generated_operand(p, a_kind, a_limbs, a_delta);
+            let bv = generated_operand(p, b_kind, b_limbs, b_delta);
+            check_add_sub_mul(field, av, bv);
         }
     }
 }
