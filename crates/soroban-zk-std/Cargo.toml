@@ -4,10 +4,14 @@ version = "0.1.4"
 edition = "2021"
 description = "A high-performance cryptographic standard library for Stellar Protocol 25 ZK-Primitives."
 repository = "https://github.com/georgegoldman/Soroban-ZK-Std"
+documentation = "https://docs.rs/soroban-zk-std"
 readme = "README.md"
-keywords = ["stellar", "soroban", "zk", "cryptography", "zero-knowledge"]
+keywords = ["stellar", "soroban", "zk", "cryptography", "zero-knowledge", "bn254", "groth16", "poseidon2", "nullifier", "shielded"]
 categories = ["cryptography", "no-std", "wasm"]
 license.workspace = true
+authors = ["Neslabs <dev@neslabs.io>"]
+rust-version = "1.100.0"
+include = ["src/**/*", "README.md", "LICENSE", "test_snapshots/**/*"]
 
 # `cdylib` produces the compiled `wasm32v1-none` guest binary that
 # `tests/wasm_zk_contract_e2e.rs` loads into the Soroban host, so the reference

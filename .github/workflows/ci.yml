@@ -125,6 +125,9 @@ jobs:
       - name: 🛡️ Audit Dependencies (cargo-deny)
         uses: EmbarkStudios/cargo-deny-action@81891abc19297b21343b15ef67dc61e4aea74fda # v2
 
+      - name: 📦 Verify Package (cargo package --workspace --no-verify)
+        run: cargo package --workspace --no-verify
+
   halo2-primitives:
     name: 🧩 Halo2 Verifier Primitives
     runs-on: ubuntu-latest
