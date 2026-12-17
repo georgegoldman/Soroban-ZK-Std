@@ -30,6 +30,12 @@ crate receive security fixes.
    with reporters and credit you in the advisory unless you prefer to remain
    anonymous.
 
+## Audit Status
+
+**No external security audit has been completed** for Soroban-ZK-Std (`soroban-zk-core` or `soroban-zk-std`).
+
+Users and integrators must not assume this library has been audited or is ready for high-value production deployments without independent cryptographic review. If you discover a vulnerability, please follow our [responsible disclosure process](#reporting-a-vulnerability) rather than opening a public issue or pull request.
+
 ## Audit Scope
 
 ### In Scope
