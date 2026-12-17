@@ -414,3 +414,103 @@ pub fn parse_public_inputs(v: &Value) -> Result<Vec<[u8; 32]>, String> {
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn check_curve_rejects_bls12_381() {
+        let v = json!({ "curve": "bls12381", "protocol": "groth16" });
+        let err = check_curve(&v).expect_err("bls12381 should be rejected");
+        assert!(
+            err.contains("bls12381"),
+            "error should name the curve: {err}"
+        );
+        assert!(
+            err.contains("only BN254"),
+            "error should mention BN254: {err}"
+        );
+    }
+
+    #[test]
+    fn check_curve_rejects_bls12_381_variants() {
+        for curve in ["bls12-381", "bls12_381", "BLS12-381", "BLS12381"] {
+            let v = json!({ "curve": curve, "protocol": "groth16" });
+            let err = check_curve(&v).expect_err("{curve} should be rejected");
+            assert!(
+                err.to_ascii_lowercase().contains("bls12"),
+                "error should name the curve: {err}"
+            );
+            assert!(
+                err.contains("only BN254"),
+                "error should mention BN254: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn check_curve_accepts_bn254_variants() {
+        for curve in ["bn128", "bn254", "alt_bn128", "BN128", "BN254"] {
+            let v = json!({ "curve": curve, "protocol": "groth16" });
+            check_curve(&v).expect("{curve} should be accepted");
+        }
+    }
+
+    #[test]
+    fn check_curve_rejects_unknown_curve() {
+        let v = json!({ "curve": "secp256k1", "protocol": "groth16" });
+        let err = check_curve(&v).expect_err("secp256k1 should be rejected");
+        assert!(
+            err.contains("secp256k1"),
+            "error should name the curve: {err}"
+        );
+        assert!(
+            err.contains("only BN254"),
+            "error should mention BN254: {err}"
+        );
+    }
+
+    #[test]
+    fn check_curve_rejects_non_groth16_protocol() {
+        let v = json!({ "curve": "bn254", "protocol": "plonk" });
+        let err = check_curve(&v).expect_err("plonk should be rejected");
+        assert!(err.contains("plonk"));
+        assert!(err.contains("only `groth16`"));
+    }
+
+    #[test]
+    fn detect_rejects_bls12_381_vk() {
+        let v = json!({
+            "protocol": "groth16",
+            "curve": "bls12381",
+            "vk_alpha_1": ["1", "2", "1"],
+            "vk_beta_2": [[["1", "2"], ["3", "4"], ["1", "0"]]],
+            "vk_gamma_2": [[["1", "2"], ["3", "4"], ["1", "0"]]],
+            "vk_delta_2": [[["1", "2"], ["3", "4"], ["1", "0"]]],
+            "IC": [["1", "2", "1"]]
+        });
+        let err = detect(&v).expect_err("bls12381 vk should be rejected");
+        assert!(
+            err.contains("bls12381") || err.contains("BLS12"),
+            "error should mention the curve: {err}"
+        );
+    }
+
+    #[test]
+    fn detect_rejects_bls12_381_proof() {
+        let v = json!({
+            "protocol": "groth16",
+            "curve": "bls12381",
+            "pi_a": ["1", "2", "1"],
+            "pi_b": [[["1", "2"], ["3", "4"], ["1", "0"]]],
+            "pi_c": ["1", "2", "1"]
+        });
+        let err = detect(&v).expect_err("bls12381 proof should be rejected");
+        assert!(
+            err.contains("bls12381") || err.contains("BLS12"),
+            "error should mention the curve: {err}"
+        );
+    }
+}

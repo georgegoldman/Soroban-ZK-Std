@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::process::{Command, Output};
 
 use serde_json::{json, Value};
+use soroban_zk_cli::EXIT_FAILURE;
 
 const R_DEC: &str = "21888242871839275222246405745257275088548364400416034343698204186575808495617";
 const P_DEC: &str = "21888242871839275222246405745257275088696311157297823662689037894645226208583";
@@ -307,6 +308,34 @@ fn bls12_381_is_reported_unsupported() {
     let p = f.to_string_lossy();
     assert_fails(&soroban_zk(&["inspect", &p]), "only BN254");
     assert_fails(&soroban_zk(&["import-vk", "--input", &p]), "only BN254");
+}
+
+#[test]
+fn bls12_381_fixture_is_rejected_by_inspect() {
+    let p = fixture("bls12_381_vk.json");
+    let o = soroban_zk(&["inspect", &p]);
+    assert_fails(&o, "bls12381");
+    assert_eq!(o.status.code(), Some(EXIT_FAILURE), "inspect should exit with code 1");
+}
+
+#[test]
+fn bls12_381_fixture_is_rejected_by_import_vk() {
+    let p = fixture("bls12_381_vk.json");
+    let o = soroban_zk(&["import-vk", "--input", &p, "--format", "snarkjs"]);
+    assert_fails(&o, "bls12381");
+    assert_eq!(o.status.code(), Some(EXIT_FAILURE), "import-vk should exit with code 1");
+}
+
+#[test]
+fn bls12_381_fixture_is_rejected_by_encode_proof() {
+    // Create a BLS12-381 proof fixture
+    let mut proof = load("proof.json");
+    proof["curve"] = json!("bls12381");
+    let proof_path = temp("bls12_381_proof.json", &proof.to_string());
+    let p = proof_path.to_string_lossy();
+    let o = soroban_zk(&["encode-proof", "--proof", &p, "--public", &fixture("public.json")]);
+    assert_fails(&o, "bls12381");
+    assert_eq!(o.status.code(), Some(EXIT_FAILURE), "encode-proof should exit with code 1");
 }
 
 #[test]
