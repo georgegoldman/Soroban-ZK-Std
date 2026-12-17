@@ -6,7 +6,7 @@
  * `Error(Contract, #<code>)` in simulation and transaction results.
  */
 
-/** Numeric codes of `soroban_zk_std::ZkContractError` (`1..=7`). */
+/** Numeric codes of `soroban_zk_std::ZkContractError` (`1..=8`). */
 export enum ZkContractError {
   InvalidFieldElement = 1,
   InvalidInput = 2,
@@ -15,6 +15,7 @@ export enum ZkContractError {
   StorageError = 5,
   ConstraintUnsatisfied = 6,
   ReplayDetected = 7,
+  VerificationFailed = 8,
 }
 
 /** Name of each contract error, as `ZkVerificationEvent.failure_details.error_type` spells it. */
@@ -38,11 +39,13 @@ export const ZK_CONTRACT_ERROR_MESSAGES: Readonly<Record<ZkContractError, string
     "Zero-knowledge constraint or gadget invariant was violated",
   [ZkContractError.ReplayDetected]:
     "Proof has already been verified (anti-replay protection triggered)",
+  [ZkContractError.VerificationFailed]:
+    "The proof does not satisfy the verification equation",
 });
 
-/** Returns the `ZkContractError` for a numeric code, or `undefined` if the code is not `1..=7`. */
+/** Returns the `ZkContractError` for a numeric code, or `undefined` if the code is not `1..=8`. */
 export function zkContractErrorFromCode(code: number): ZkContractError | undefined {
-  return Number.isInteger(code) && code >= 1 && code <= 7 ? (code as ZkContractError) : undefined;
+  return Number.isInteger(code) && code >= 1 && code <= 8 ? (code as ZkContractError) : undefined;
 }
 
 /** Returns the `ZkContractError` for an error name such as `"ReplayDetected"`, or `undefined`. */
@@ -79,7 +82,7 @@ export class ZkSdkError extends Error {
  * human-readable description.
  */
 export class ZkSimulationError extends ZkSdkError {
-  /** The contract error, when the host reported `Error(Contract, #1..=7)`. */
+  /** The contract error, when the host reported `Error(Contract, #1..=8)`. */
   readonly contractError?: ZkContractError;
   /** The raw error string returned by the RPC server. */
   readonly rpcError: string;
@@ -102,7 +105,7 @@ const CONTRACT_ERROR_RE = /Error\(\s*Contract\s*,\s*#(\d+)\s*\)/;
 /**
  * Extracts the `ZkContractError` from a host error string such as
  * `"HostError: Error(Contract, #3)\n…"`. Returns `undefined` when the string
- * carries no contract error or the code is outside `1..=7`.
+ * carries no contract error or the code is outside `1..=8`.
  */
 export function parseZkContractError(error: string): ZkContractError | undefined {
   const match = CONTRACT_ERROR_RE.exec(error);

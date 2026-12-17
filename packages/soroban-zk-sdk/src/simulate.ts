@@ -132,7 +132,7 @@ export function describeSimulationError(error: string): {
  * from the footprint and are used as simulated.
  *
  * @throws ZkSimulationError `SIMULATION_FAILED`, with `contractError` set when
- *   the host reported a `ZkContractError` (`1..=7`); `RESTORE_REQUIRED` when
+ *   the host reported a `ZkContractError` (`1..=8`); `RESTORE_REQUIRED` when
  *   archived ledger entries must be restored first.
  * @throws ZkSdkError `INVALID_ARGUMENT` for an out-of-range margin.
  */
