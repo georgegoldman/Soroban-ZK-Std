@@ -747,4 +747,118 @@ mod tests {
         assert_eq!(log2_exact(8), 3);
         assert_eq!(log2_exact(64), 6);
     }
+
+    // -----------------------------------------------------------------------
+    // IPA basis point (generator) property tests
+    // -----------------------------------------------------------------------
+    //
+    // The generator vectors `g` and `h` used in the IPA are security-critical.
+    // These tests verify their fundamental properties directly.
+
+    /// The generator derivation must be fully deterministic: two independent
+    /// calls to `Generators::new()` must produce byte-for-byte identical
+    /// generator vectors.
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn generators_are_deterministic() {
+        let gen1 = crate::bulletproofs::Generators::new();
+        let gen2 = crate::bulletproofs::Generators::new();
+
+        // Compare g vectors
+        for i in 0..crate::bulletproofs::N {
+            assert_eq!(gen1.g[i], gen2.g[i], "g[{i}] differs between calls");
+        }
+        // Compare h vectors
+        for i in 0..crate::bulletproofs::N {
+            assert_eq!(gen1.h[i], gen2.h[i], "h[{i}] differs between calls");
+        }
+        // Compare h_blind
+        assert_eq!(gen1.h_blind, gen2.h_blind, "h_blind differs between calls");
+    }
+
+    /// All generators in the first N positions of both `g` and `h` vectors must
+    /// be pairwise distinct, and none of them may be the identity point.
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn generators_are_pairwise_distinct_and_non_identity() {
+        let gen = crate::bulletproofs::Generators::new();
+        const N: usize = crate::bulletproofs::N;
+
+        // Check g vector
+        for i in 0..N {
+            // Not identity
+            assert_ne!(
+                gen.g[i],
+                crate::bulletproofs::IDENTITY,
+                "g[{i}] is the identity point"
+            );
+            // Pairwise distinct
+            for j in (i + 1)..N {
+                assert_ne!(gen.g[i], gen.g[j], "g[{i}] == g[{j}] (duplicate generator)");
+            }
+        }
+
+        // Check h vector
+        for i in 0..N {
+            assert_ne!(
+                gen.h[i],
+                crate::bulletproofs::IDENTITY,
+                "h[{i}] is the identity point"
+            );
+            for j in (i + 1)..N {
+                assert_ne!(gen.h[i], gen.h[j], "h[{i}] == h[{j}] (duplicate generator)");
+            }
+        }
+
+        // Cross-vector distinctness: g[i] should not equal h[j] for any i,j
+        for i in 0..N {
+            for j in 0..N {
+                assert_ne!(
+                    gen.g[i], gen.h[j],
+                    "g[{i}] == h[{j}] (cross-vector collision)"
+                );
+            }
+        }
+
+        // h_blind should not equal any g or h generator
+        for i in 0..N {
+            assert_ne!(gen.h_blind, gen.g[i], "h_blind == g[{i}]");
+            assert_ne!(gen.h_blind, gen.h[i], "h_blind == h[{i}]");
+        }
+        assert_ne!(
+            gen.h_blind,
+            crate::bulletproofs::IDENTITY,
+            "h_blind is the identity point"
+        );
+    }
+
+    /// Every generator point must lie on the BN254 G1 curve.
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn generators_are_on_curve() {
+        let gen = crate::bulletproofs::Generators::new();
+        const N: usize = crate::bulletproofs::N;
+
+        // Check g vector
+        for i in 0..N {
+            assert!(
+                Bn254::is_valid_g1(gen.g[i].x, gen.g[i].y),
+                "g[{i}] is not on the curve"
+            );
+        }
+
+        // Check h vector
+        for i in 0..N {
+            assert!(
+                Bn254::is_valid_g1(gen.h[i].x, gen.h[i].y),
+                "h[{i}] is not on the curve"
+            );
+        }
+
+        // Check h_blind
+        assert!(
+            Bn254::is_valid_g1(gen.h_blind.x, gen.h_blind.y),
+            "h_blind is not on the curve"
+        );
+    }
 }
