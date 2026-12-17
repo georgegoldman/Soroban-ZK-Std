@@ -48,6 +48,25 @@
   }
 }
 
+/* Skip link: hidden until it receives keyboard focus */
+.skip-link {
+  position: absolute;
+  left: 0.75rem;
+  top: -4rem;
+  z-index: 100;
+  padding: 0.75rem 1rem;
+  border: 1px solid hsl(var(--border-color));
+  border-radius: 0.5rem;
+  background-color: hsl(var(--bg-primary));
+  color: hsl(var(--text-primary));
+  font-weight: 600;
+  transition: top 0.2s ease;
+}
+
+.skip-link:focus {
+  top: 0.75rem;
+}
+
 /* DocSearch theme overrides — matches the existing light/dark palette */
 :root {
   --docsearch-primary-color: #000000;

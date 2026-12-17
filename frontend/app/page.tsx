@@ -2,7 +2,7 @@ import React from 'react';
 
 export default function Home() {
   return (
-    <main className="min-h-screen font-sans bg-white dark:bg-[#111111] text-[#222] dark:text-[#eeeeee] transition-colors duration-300">
+    <main id="main-content" className="min-h-screen font-sans bg-white dark:bg-[#111111] text-[#222] dark:text-[#eeeeee] transition-colors duration-300">
       
       {/* Navbar */}
       <header className="w-full border-b border-gray-200 dark:border-[#333] transition-colors duration-300">

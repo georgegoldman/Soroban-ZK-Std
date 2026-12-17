@@ -20,7 +20,7 @@ const quickLinks = [
 
 export default function NotFound() {
   return (
-    <main className="min-h-screen overflow-hidden bg-white text-black transition-colors duration-300 dark:bg-neutral-950 dark:text-white">
+    <main id="main-content" className="min-h-screen overflow-hidden bg-white text-black transition-colors duration-300 dark:bg-neutral-950 dark:text-white">
       <div className="relative isolate flex min-h-screen items-center px-6 py-16 sm:px-8 lg:px-12">
         <div className="absolute inset-0 -z-10 bg-[radial-gradient(circle_at_top_left,_rgba(0,0,0,0.08),_transparent_34%),radial-gradient(circle_at_bottom_right,_rgba(0,0,0,0.05),_transparent_32%)] dark:bg-[radial-gradient(circle_at_top_left,_rgba(255,255,255,0.08),_transparent_34%),radial-gradient(circle_at_bottom_right,_rgba(255,255,255,0.05),_transparent_32%)]" />
 
