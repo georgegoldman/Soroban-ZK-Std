@@ -413,4 +413,207 @@ mod tests {
         let env = Env::default();
         assert_eq!(pairing_check(&env, &[]), Err(ZkError::InvalidInput));
     }
+
+    // --- Boundary tests: input lengths (Issue #637) --------------------------
+
+    #[test]
+    fn g1_from_host_bytes_rejects_empty_input() {
+        assert_eq!(
+            g1_from_host_bytes(&[]),
+            Err(ZkError::DeserializationError)
+        );
+    }
+
+    #[test]
+    fn g2_from_host_bytes_rejects_empty_input() {
+        assert_eq!(
+            g2_from_host_bytes(&[]),
+            Err(ZkError::DeserializationError)
+        );
+    }
+
+    #[test]
+    fn fr_from_host_bytes_rejects_empty_input() {
+        assert_eq!(
+            fr_from_host_bytes(&[]),
+            Err(ZkError::DeserializationError)
+        );
+    }
+
+    #[test]
+    fn g1_from_host_bytes_rejects_truncated_input() {
+        let bytes = g1_to_host_bytes(&g1_generator());
+        assert_eq!(
+            g1_from_host_bytes(&bytes[..HOST_G1_SIZE - 1]),
+            Err(ZkError::DeserializationError)
+        );
+    }
+
+    #[test]
+    fn g2_from_host_bytes_rejects_truncated_input() {
+        let bytes = g2_to_host_bytes(&g2_generator());
+        assert_eq!(
+            g2_from_host_bytes(&bytes[..HOST_G2_SIZE - 1]),
+            Err(ZkError::DeserializationError)
+        );
+    }
+
+    #[test]
+    fn fr_from_host_bytes_rejects_truncated_input() {
+        let fr = Fr::safe_from(u256::from(12345u32)).unwrap();
+        let bytes = fr_to_host_bytes(&fr);
+        assert_eq!(
+            fr_from_host_bytes(&bytes[..HOST_FR_SIZE - 1]),
+            Err(ZkError::DeserializationError)
+        );
+    }
+
+    #[test]
+    fn g1_from_host_bytes_rejects_oversized_input() {
+        // A valid encoding plus one trailing byte must not be silently
+        // truncated to the expected length.
+        let mut bytes = [0u8; HOST_G1_SIZE + 1];
+        bytes[..HOST_G1_SIZE].copy_from_slice(&g1_to_host_bytes(&g1_generator()));
+        assert_eq!(
+            g1_from_host_bytes(&bytes),
+            Err(ZkError::DeserializationError)
+        );
+    }
+
+    #[test]
+    fn g2_from_host_bytes_rejects_oversized_input() {
+        let mut bytes = [0u8; HOST_G2_SIZE + 1];
+        bytes[..HOST_G2_SIZE].copy_from_slice(&g2_to_host_bytes(&g2_generator()));
+        assert_eq!(
+            g2_from_host_bytes(&bytes),
+            Err(ZkError::DeserializationError)
+        );
+    }
+
+    #[test]
+    fn fr_from_host_bytes_rejects_oversized_input() {
+        let fr = Fr::safe_from(u256::from(12345u32)).unwrap();
+        let mut bytes = [0u8; HOST_FR_SIZE + 1];
+        bytes[..HOST_FR_SIZE].copy_from_slice(&fr_to_host_bytes(&fr));
+        assert_eq!(
+            fr_from_host_bytes(&bytes),
+            Err(ZkError::DeserializationError)
+        );
+    }
+
+    // --- Boundary tests: point at infinity (Issue #637) ----------------------
+
+    #[test]
+    fn g1_from_host_bytes_rejects_point_at_infinity() {
+        assert_eq!(
+            g1_from_host_bytes(&[0u8; HOST_G1_SIZE]),
+            Err(ZkError::DeserializationError)
+        );
+    }
+
+    #[test]
+    fn g2_from_host_bytes_rejects_point_at_infinity() {
+        assert_eq!(
+            g2_from_host_bytes(&[0u8; HOST_G2_SIZE]),
+            Err(ZkError::DeserializationError)
+        );
+    }
+
+    // --- Boundary tests: FQ_MODULUS coordinates (Issue #637) -----------------
+
+    #[test]
+    fn g1_from_host_bytes_rejects_fq_modulus_x_coordinate() {
+        // x == FQ_MODULUS is not a field element, even with a valid y.
+        let mut bytes = [0u8; HOST_G1_SIZE];
+        bytes[..32].copy_from_slice(&Bn254::FQ_MODULUS.to_be_bytes());
+        bytes[HOST_G1_SIZE - 1] = 2; // generator y
+        assert_eq!(
+            g1_from_host_bytes(&bytes),
+            Err(ZkError::DeserializationError)
+        );
+    }
+
+    #[test]
+    fn g1_from_host_bytes_rejects_fq_modulus_y_coordinate() {
+        let mut bytes = [0u8; HOST_G1_SIZE];
+        bytes[31] = 1; // generator x
+        bytes[32..].copy_from_slice(&Bn254::FQ_MODULUS.to_be_bytes());
+        assert_eq!(
+            g1_from_host_bytes(&bytes),
+            Err(ZkError::DeserializationError)
+        );
+    }
+
+    #[test]
+    fn g1_from_host_bytes_accepts_fq_modulus_minus_one_coordinate() {
+        // x = FQ_MODULUS - 1 == -1 (mod q), so y^2 = x^3 + 3 = 2 and
+        // y = sqrt(2) mod q below gives a valid curve point whose x
+        // coordinate sits exactly one below the modulus.
+        let point = G1Affine {
+            x: Bn254::FQ_MODULUS - u256::from(1u8),
+            y: u256::from_str_radix(
+                "279d7bc4e184e3a57f5fa684690c6df6b484a7f1daa1de608d266a2a4be6593f",
+                16,
+            )
+            .unwrap(),
+        };
+        assert_eq!(g1_from_host_bytes(&g1_to_host_bytes(&point)), Ok(point));
+    }
+
+    #[test]
+    fn g2_from_host_bytes_rejects_fq_modulus_coordinate() {
+        // FQ_MODULUS in any of the four coordinate slots is rejected, even
+        // when the remaining coordinates come from a valid point.
+        for slot in 0..4 {
+            let mut bytes = g2_to_host_bytes(&g2_generator());
+            bytes[slot * 32..(slot + 1) * 32]
+                .copy_from_slice(&Bn254::FQ_MODULUS.to_be_bytes());
+            assert_eq!(
+                g2_from_host_bytes(&bytes),
+                Err(ZkError::DeserializationError),
+                "FQ_MODULUS in coordinate slot {slot} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn fq_from_bytes_boundary_at_fq_modulus() {
+        // The field check every G1/G2 coordinate passes through:
+        // FQ_MODULUS - 1 is the largest accepted coordinate value and
+        // FQ_MODULUS itself is not a field element. A G2 point carrying
+        // FQ_MODULUS - 1 must still satisfy the twist equation and subgroup
+        // check, so the acceptance edge is pinned here and end-to-end for
+        // G1 above.
+        let max = Bn254::FQ_MODULUS - u256::from(1u8);
+        assert_eq!(Bn254::fq_from_bytes(max.to_be_bytes()), Some(max));
+        assert_eq!(
+            Bn254::fq_from_bytes(Bn254::FQ_MODULUS.to_be_bytes()),
+            None
+        );
+    }
+
+    // --- Boundary tests: FR_MODULUS scalar (Issue #637) ----------------------
+
+    #[test]
+    fn fr_from_host_bytes_rejects_fr_modulus() {
+        assert_eq!(
+            fr_from_host_bytes(&Bn254::FR_MODULUS.to_be_bytes()),
+            Err(ZkError::InvalidFieldElement)
+        );
+    }
+
+    #[test]
+    fn fr_from_host_bytes_accepts_fr_modulus_minus_one() {
+        // FR_MODULUS - 1 is the largest valid scalar.
+        let max = Bn254::FR_MODULUS - u256::from(1u8);
+        let fr = fr_from_host_bytes(&max.to_be_bytes()).unwrap();
+        assert_eq!(fr.inner(), max);
+    }
+
+    #[test]
+    fn fr_from_host_bytes_accepts_zero() {
+        // Zero is inside [0, FR_MODULUS) and decodes to the zero scalar.
+        let fr = fr_from_host_bytes(&[0u8; HOST_FR_SIZE]).unwrap();
+        assert_eq!(fr.inner(), u256::from(0u8));
+    }
 }
