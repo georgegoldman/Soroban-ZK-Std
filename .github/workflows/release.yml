@@ -1,0 +1,70 @@
+name: Release WASM Artifacts
+
+# Builds the sample Soroban contracts from a version tag and attaches the
+# reproducible WASM binaries plus their SHA-256 sums to the GitHub Release.
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: 📦 Build and Publish WASM Release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Pinned Rust Toolchain (wasm32v1-none)
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: 1.100.0
+          targets: wasm32v1-none
+
+      - name: Build sample contracts
+        env:
+          # soroban-sdk 29 requires the build system to declare spec-shaking v2 support.
+          SOROBAN_SDK_BUILD_SYSTEM_SUPPORTS_SPEC_SHAKING_V2: "1"
+        run: make build-wasm
+
+      - name: Report WASM sizes
+        run: |
+          set -euo pipefail
+          for wasm in \
+            target/wasm32v1-none/release/shielded_asset_template.wasm \
+            target/wasm32v1-none/release/verifier_sample.wasm; do
+            if [ ! -f "$wasm" ]; then
+              echo "::error::Expected WASM artifact not found: $wasm"
+              exit 1
+            fi
+            size=$(wc -c < "$wasm")
+            kb=$(awk "BEGIN { printf \"%.2f\", $size / 1024 }")
+            echo "$(basename "$wasm"): $size bytes ($kb KB)"
+          done
+
+      - name: Prepare release artifacts and checksums
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp target/wasm32v1-none/release/shielded_asset_template.wasm dist/
+          cp target/wasm32v1-none/release/verifier_sample.wasm dist/
+          (cd dist && sha256sum *.wasm > SHA256SUMS)
+          cat dist/SHA256SUMS
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          assets=(dist/shielded_asset_template.wasm dist/verifier_sample.wasm dist/SHA256SUMS)
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "${assets[@]}" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" "${assets[@]}" \
+              --title "$GITHUB_REF_NAME" --generate-notes
+          fi
