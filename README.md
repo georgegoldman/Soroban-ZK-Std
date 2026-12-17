@@ -2,6 +2,9 @@
 **A High-Performance Cryptographic Standard Library for Stellar Protocol 25 ZK-Primitives.**
 *Built by [Neslabs](https://neslabs.io/)*
 
+> [!WARNING]
+> **Unaudited Cryptographic Software:** This library has **not** undergone an external security audit. Do not assume it is ready for high-value production deployments without independent review. See [SECURITY.md](SECURITY.md#audit-status) for the current audit status and our [responsible disclosure process](SECURITY.md#reporting-a-vulnerability).
+
 ## The Unsolved Problem in Stellar ZK
 While Protocol 25 ("X-Ray") introduced native host functions for BN254 pairing checks and Poseidon hashing, a massive **Developer Experience (DX)** gap remains. To build a private stablecoin or compliant RWA protocol on Stellar today, developers face three "Hard Stops":
 
