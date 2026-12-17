@@ -87,7 +87,19 @@ CI additionally runs **Miri** (memory safety, `soroban-zk-core`), **Kani** (form
 - Tick every box in the PR template **after actually running the command**. PRs with unchecked
   boxes are not reviewed.
 
-## 5. What the Contributor Guard checks
+## 5. Automatic PR labels
+
+Pull requests are labeled by changed path (`.github/labeler.yml`, applied by
+`.github/workflows/labeler.yml`):
+
+| Path | Label |
+| :--- | :--- |
+| `crates/**` | `rust` |
+| `frontend/**` | `Frontend` |
+| `contracts/**` | `rust` |
+| `docs/**` | `documentation` |
+
+## 6. What the Contributor Guard checks
 
 The **Contributor Guard** workflow (`.github/workflows/contributor-guard.yml`) runs
 `scripts/contributor-guard.py`. Run it locally with `make guard` (also runs `cargo fmt --all -- --check`).
@@ -104,7 +116,7 @@ The **Contributor Guard** workflow (`.github/workflows/contributor-guard.yml`) r
 | New `unwrap`/`expect`/`panic!`/`std::` in library code | ⚠️ warning |
 | New heavy test missing `#[cfg_attr(miri, ignore)]` | ⚠️ warning |
 
-## 6. Security gate
+## 7. Security gate
 
 We have been targeted by malicious pull requests ("PolinRider"-style droppers). Therefore:
 
@@ -115,7 +127,7 @@ We have been targeted by malicious pull requests ("PolinRider"-style droppers). 
 - **Never run scripts, `npm install`, or `git checkout` of untrusted branches** on your machine
   before reading the diff on GitHub. If your own machine or token may be compromised, rotate your credentials.
 
-## 7. Review and merge
+## 8. Review and merge
 
 - Maintainers review in the order the CI is green; failing CI = not reviewed.
 - Address review comments with new commits; do not force-push over reviewed history without saying so.
