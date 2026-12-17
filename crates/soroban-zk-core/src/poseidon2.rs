@@ -912,6 +912,50 @@ mod tests {
 
     #[test]
     #[cfg_attr(miri, ignore)]
+    fn poseidon2_transcript_absorption_order_matters() {
+        let a = u256::from(7u8);
+        let b = u256::from(11u8);
+
+        let mut ab = Transcript::new();
+        ab.absorb_scalar(a);
+        ab.absorb_scalar(b);
+
+        let mut ba = Transcript::new();
+        ba.absorb_scalar(b);
+        ba.absorb_scalar(a);
+
+        assert_ne!(ab.challenge(), ba.challenge());
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn poseidon2_transcript_identical_scalar_and_point_limbs_match() {
+        let x = u256::from(7u8);
+        let y = u256::from(11u8);
+
+        let mut point_transcript = Transcript::new();
+        point_transcript.absorb_point(&crate::G1Affine { x, y });
+
+        let mut scalar_transcript = Transcript::new();
+        scalar_transcript.absorb_scalar(x);
+        scalar_transcript.absorb_scalar(y);
+
+        // Transcript absorption encodes raw limbs without scalar/point type tags.
+        // These calls therefore represent the same sequence, not distinct domains.
+        assert_eq!(point_transcript.challenge(), scalar_transcript.challenge());
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn poseidon2_fresh_transcripts_have_the_same_first_challenge() {
+        let mut first = Transcript::new();
+        let mut second = Transcript::new();
+
+        assert_eq!(first.challenge(), second.challenge());
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)]
     fn transcript_matches_std_transcript() {
         // Verify that this implementation produces the same output as
         // soroban-zk-std's Poseidon2 sponge for the same inputs.
