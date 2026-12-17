@@ -877,7 +877,8 @@ mod tests {
         let field = NonNativeField::from_modulus(foreign_modulus(&env), 64).unwrap();
         let p = field.modulus.recompose();
         let radix = eth_u256::ONE << (LIMB_BITS * field.num_limbs);
-\n        // Two canonical values near p overflow the 3-limb (192-bit) radix.
+
+        // Two canonical values near p overflow the 3-limb (192-bit) radix.
         let a_value = p - eth_u256::ONE;
         let b_value = p - eth_u256::ONE;
         let a = fp(&env, &field, a_value);
