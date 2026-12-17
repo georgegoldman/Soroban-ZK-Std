@@ -9,6 +9,11 @@ mod tests {
     use crate::zeroize::SensitiveBuffer;
     use crate::{from_limbs, montgomery_mul, to_limbs, Bn254, FR_N, FR_N0INV, FQ_N, FQ_N0INV};
 
+    #[inline(always)]
+    fn any_u256() -> ethnum::u256 {
+        ethnum::u256::from_words(kani::any::<u128>(), kani::any::<u128>())
+    }
+
     /// Prove the production Montgomery reduction returns a canonical scalar.
     ///
     /// Kani's unwind assertions are intentionally left enabled: if a carry or
@@ -17,8 +22,8 @@ mod tests {
     #[kani::proof]
     #[kani::unwind(16)]
     fn verify_montgomery_mul_fr_is_canonical() {
-        let a: ethnum::u256 = kani::any();
-        let b: ethnum::u256 = kani::any();
+        let a = any_u256();
+        let b = any_u256();
         kani::assume(a < Bn254::FR_MODULUS);
         kani::assume(b < Bn254::FR_MODULUS);
 
