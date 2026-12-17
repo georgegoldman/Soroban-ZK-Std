@@ -104,11 +104,12 @@ const mdxComponents = {
 };
 
 interface PageProps {
-  params: { slug: string };
+  params: Promise<{ slug: string }>;
 }
 
 export default async function MdxDocPage({ params }: PageProps) {
-  const filePath = getDocFilePath(params.slug);
+  const { slug } = await params;
+  const filePath = getDocFilePath(slug);
   if (!filePath) notFound();
 
   const source = stripFrontmatter(fs.readFileSync(filePath, 'utf-8'));
