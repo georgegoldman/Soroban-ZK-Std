@@ -24,9 +24,8 @@
 
 use ethnum::u256;
 use soroban_sdk::{
-    testutils::Events as _,
-    xdr::ToXdr,
-    Address, Bytes, Env, IntoVal, Map, String, Symbol, U256, Val, Vec,
+    testutils::Events as _, xdr::ToXdr, Address, Bytes, Env, IntoVal, Map, String, Symbol, Val,
+    Vec, U256,
 };
 use soroban_zk_core::{G1Affine, ZkError};
 use soroban_zk_std::{
@@ -157,11 +156,20 @@ fn verification_stage_encodings_are_pinned() {
     let stages = [
         (ZkVerificationStage::AntiReplayCheck, "AntiReplayCheck"),
         (ZkVerificationStage::VerifyingKeyLoad, "VerifyingKeyLoad"),
-        (ZkVerificationStage::ProofDeserialization, "ProofDeserialization"),
-        (ZkVerificationStage::PublicInputsValidation, "PublicInputsValidation"),
+        (
+            ZkVerificationStage::ProofDeserialization,
+            "ProofDeserialization",
+        ),
+        (
+            ZkVerificationStage::PublicInputsValidation,
+            "PublicInputsValidation",
+        ),
         (ZkVerificationStage::CurveValidation, "CurveValidation"),
         (ZkVerificationStage::PairingCheck, "PairingCheck"),
-        (ZkVerificationStage::NullifierRecording, "NullifierRecording"),
+        (
+            ZkVerificationStage::NullifierRecording,
+            "NullifierRecording",
+        ),
         (ZkVerificationStage::Unknown, "Unknown"),
     ];
     for (stage, tag) in stages {
@@ -235,7 +243,10 @@ fn expected_success_payload(
         env,
         vec![
             ("success", true.into_val(env)),
-            ("protocol_tag", String::from_str(env, "groth16").into_val(env)),
+            (
+                "protocol_tag",
+                String::from_str(env, "groth16").into_val(env),
+            ),
             ("public_input_count", public_input_count.into_val(env)),
             ("proof_byte_length", proof_byte_length.into_val(env)),
             ("anti_replay_enabled", anti_replay_enabled.into_val(env)),
@@ -279,7 +290,10 @@ fn expected_failure_payload(
         env,
         vec![
             ("success", false.into_val(env)),
-            ("protocol_tag", String::from_str(env, "groth16").into_val(env)),
+            (
+                "protocol_tag",
+                String::from_str(env, "groth16").into_val(env),
+            ),
             ("public_input_count", public_input_count.into_val(env)),
             ("proof_byte_length", proof_byte_length.into_val(env)),
             ("anti_replay_enabled", anti_replay_enabled.into_val(env)),
@@ -758,7 +772,10 @@ fn verify_proof_pairing_failure_emits_pinned_event() {
     let inputs = public_inputs(&env, REAL_PUBLIC_INPUT + 1);
 
     let result = client.try_verify_proof(&proof, &inputs, &false);
-    assert!(matches!(result, Ok(Ok(false))), "wrong input must not verify");
+    assert!(
+        matches!(result, Ok(Ok(false))),
+        "wrong input must not verify"
+    );
 
     assert_last_event(
         &env,
@@ -925,7 +942,10 @@ fn verify_proof_replay_is_rejected() {
     let inputs = public_inputs(&env, REAL_PUBLIC_INPUT);
 
     let result = client.try_verify_proof(&proof, &inputs, &true);
-    assert!(matches!(result, Ok(Ok(true))), "first submission must verify");
+    assert!(
+        matches!(result, Ok(Ok(true))),
+        "first submission must verify"
+    );
     assert_last_event(
         &env,
         &id,
