@@ -832,6 +832,9 @@ pub mod halo2_ipa_batch;
 pub mod ipa_generators;
 pub mod plonk;
 pub mod polynomial;
+/// Bounded, allocation-free multilinear Sumcheck primitives over BN254 Fr
+/// (Issue #574).
+pub mod sumcheck;
 pub use ipa_generators::{
     commit_generators, ct_select_affine, fold_generators, fold_generators_rounds, GeneratorVec,
 };
@@ -840,6 +843,12 @@ pub use plonk::{
     PlonkProof,
 };
 pub use polynomial::{DensePolynomial, SparsePolynomial};
+pub use sumcheck::{
+    batch_inverse, check_round_sum, evaluate_univariate, multilinear_evaluate,
+    verify_multilinear_sumcheck, verify_sumcheck, verify_sumcheck_round, MultilinearPolynomial,
+    MAX_BATCH_INVERSE, MAX_MULTILINEAR_TERMS, MAX_MULTILINEAR_VARS, MAX_SUMCHECK_ROUNDS,
+    MAX_UNIVARIATE_EVALS,
+};
 
 /// Errors returned by zero-knowledge conversion and validation operations.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
