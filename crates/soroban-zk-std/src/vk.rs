@@ -272,6 +272,9 @@ pub const G1_GENERATOR: G1Affine = G1Affine {
 };
 
 /// Canonical BN254 G2 generator point.
+///
+/// Exported as a compile-time constant so hot paths (e.g. `pairing.rs`) can
+/// reference it directly instead of re-parsing hex strings at runtime.
 pub const G2_GENERATOR: G2Affine = G2Affine {
     x: (
         u256::from_words(

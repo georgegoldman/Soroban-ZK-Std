@@ -4,6 +4,7 @@ use ethnum::u256;
 use soroban_sdk::{Bytes, Env, U256};
 use soroban_zk_core::{Bn254, G1Affine, G1Projective};
 use soroban_zk_std::groth16::Groth16VerifyingKey;
+use soroban_zk_std::host::g1_msm_host_or_software;
 use soroban_zk_std::pairing::{pairing_check, G2Affine};
 use soroban_zk_std::poseidon2::hash_to_field;
 use soroban_zk_std::vk::{load_vk, save_vk, G1_GENERATOR as VK_G1, G2_GENERATOR as VK_G2};
@@ -560,4 +561,89 @@ fn bench_vk_chunked_roundtrip() {
         soroban_zk_std::vk::clear_vk(&env);
         assert!(load_vk(&env).is_err());
     });
+}
+
+/// Issue #611: CPU instruction savings from routing PLONK-KZG G1 multi-scalar
+/// multiplications through the native CAP-0074 `bn254().g1_msm` precompile
+/// instead of accumulating software scalar multiplications.
+///
+/// Reports the cost of the host-accelerated MSM versus the pure-software
+/// reference for the MSM sizes used by PLONK-KZG commitment folding, and
+/// asserts that both paths agree numerically.
+#[test]
+fn bench_g1_msm_host_vs_software() {
+    let point = g1_generator();
+    let scalar = u256::from(100u32);
+
+    for n in [2usize, 4, 8] {
+        let points: std::vec::Vec<G1Affine> = std::vec![point; n];
+        let scalars: std::vec::Vec<U256> = {
+            let env = setup_env();
+            (0..n).map(|_| U256::from_u256(&env, scalar)).collect()
+        };
+
+        // Native CAP-0074 host path (falls back to software when unavailable).
+        let env = setup_env();
+        let start = env.cost_estimate().budget().cpu_instruction_cost();
+        let host_res = g1_msm_host_or_software(&env, &points, &scalars);
+        let host_cost = env.cost_estimate().budget().cpu_instruction_cost() - start;
+
+        // Pure-software reference: n scalar multiplications + additions.
+        let env = setup_env();
+        let start = env.cost_estimate().budget().cpu_instruction_cost();
+        let proj = G1Projective::from(point);
+        let mut acc = G1Projective::identity();
+        for _ in 0..n {
+            let res = Bn254::g1_scalar_mul(proj, scalar);
+            acc = acc.add(&res);
+        }
+        let software_cost = env.cost_estimate().budget().cpu_instruction_cost() - start;
+
+        // Parity: the host path must produce the same point as software.
+        let expected = acc.to_affine();
+        assert_eq!(host_res, expected, "MSM parity mismatch for n={}", n);
+
+        std::println!("g1_msm_host_{}: {} instructions", n, host_cost);
+        std::println!("g1_msm_software_{}: {} instructions", n, software_cost);
+        std::println!(
+            "g1_msm_host saving (n={}): {} instructions",
+            n,
+            software_cost.saturating_sub(host_cost)
+        );
+        check_cost(host_cost, &format!("g1_msm_host_{}", n));
+    }
+}
+
+/// Issue #611: CPU instruction savings from replacing the runtime
+/// `from_str_radix` parsing of the four G2 generator coordinates with the
+/// precomputed `G2_GENERATOR` constant.
+#[test]
+fn bench_g2_generator_parse_vs_const() {
+    // Old path: four 64-char hex strings parsed at runtime.
+    let env = setup_env();
+    let start = env.cost_estimate().budget().cpu_instruction_cost();
+    let parsed = g2_generator();
+    let parse_cost = env.cost_estimate().budget().cpu_instruction_cost() - start;
+
+    // New path: constant lookup.
+    let env = setup_env();
+    let start = env.cost_estimate().budget().cpu_instruction_cost();
+    let constant = G2Affine::generator();
+    let const_cost = env.cost_estimate().budget().cpu_instruction_cost() - start;
+
+    assert_eq!(parsed, constant, "G2 generator constant mismatch");
+
+    std::println!("g2_generator_parse: {} instructions", parse_cost);
+    std::println!("g2_generator_const: {} instructions", const_cost);
+    std::println!(
+        "g2_generator saving: {} instructions",
+        parse_cost.saturating_sub(const_cost)
+    );
+    check_cost(const_cost, "g2_generator_const");
+    assert!(
+        const_cost <= parse_cost,
+        "constant G2 generator ({}) was not cheaper than parsing ({})",
+        const_cost,
+        parse_cost
+    );
 }

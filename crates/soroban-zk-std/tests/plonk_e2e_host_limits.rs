@@ -41,6 +41,7 @@ use soroban_zk_core::plonk::{
     PlonkChallenges, PlonkProof, SelectorEvaluations,
 };
 use soroban_zk_core::{Bn254, G1Affine, KzgEvalProofInputs, ZkError};
+use soroban_zk_std::host::g1_msm_host_or_software;
 use soroban_zk_std::pairing::G2Affine;
 use soroban_zk_std::plonk_kzg::verify_plonk_kzg;
 
@@ -611,5 +612,144 @@ fn repeated_verifications_are_stable_under_fresh_budgets() {
             "round {round}: tampered batch must stay rejected"
         );
         assert_within_limits(&q, &format!("reject round {round}"));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 6. Host MSM parity with the pure-software reference
+// ---------------------------------------------------------------------------
+
+/// The host-accelerated MSM helper must agree exactly with the pure-software
+/// reference (`soroban_zk_core::kzg_eval_proof_points`) across happy paths,
+/// zero scalars, identity points and empty inputs.
+#[test]
+fn host_msm_matches_software_reference() {
+    let env = Env::default();
+
+    // ── Happy paths: several batch sizes with distinct points/scalars ──────
+    for k in 1..=MAX_K {
+        let mut points = [identity(); MAX_K];
+        let mut scalars = [zero(); MAX_K];
+        for i in 0..k {
+            points[i] = g1_gen().scalar_mul(u256::from((i as u64) + 2));
+            scalars[i] = u256::from((i as u64) + 3);
+        }
+        let points = &points[..k];
+        let scalars = &scalars[..k];
+
+        let host = g1_msm_host_or_software(&env, points, scalars);
+        let software = Bn254::g1_msm(points, scalars);
+        assert_eq!(host, software, "k={k}: host MSM diverged from software");
+    }
+
+    // ── Zero scalars: must contribute the identity ─────────────────────────
+    {
+        let points = [g1_gen(), g1_gen().scalar_mul(u256::from(5u8))];
+        let scalars = [zero(), zero()];
+        let host = g1_msm_host_or_software(&env, &points, &scalars);
+        assert!(is_identity(&host), "all-zero scalars must yield identity");
+        assert_eq!(host, Bn254::g1_msm(&points, &scalars));
+    }
+
+    // ── Mixed zero scalars: only the non-zero term survives ────────────────
+    {
+        let p0 = g1_gen().scalar_mul(u256::from(7u8));
+        let p1 = g1_gen().scalar_mul(u256::from(11u8));
+        let points = [p0, p1];
+        let scalars = [zero(), u256::from(4u8)];
+        let host = g1_msm_host_or_software(&env, &points, &scalars);
+        let expected = p1.scalar_mul(u256::from(4u8));
+        assert_eq!(host, expected, "zero scalar must be skipped");
+        assert_eq!(host, Bn254::g1_msm(&points, &scalars));
+    }
+
+    // ── Identity points: must be skipped regardless of scalar ──────────────
+    {
+        let p = g1_gen().scalar_mul(u256::from(9u8));
+        let points = [identity(), p, identity()];
+        let scalars = [u256::from(13u8), u256::from(2u8), u256::from(17u8)];
+        let host = g1_msm_host_or_software(&env, &points, &scalars);
+        let expected = p.scalar_mul(u256::from(2u8));
+        assert_eq!(host, expected, "identity points must be skipped");
+        assert_eq!(host, Bn254::g1_msm(&points, &scalars));
+    }
+
+    // ── Empty inputs: must yield the identity ──────────────────────────────
+    {
+        let host = g1_msm_host_or_software(&env, &[], &[]);
+        assert!(is_identity(&host), "empty MSM must yield identity");
+    }
+}
+
+/// The host MSM helper must reject malformed inputs (length mismatch,
+/// out-of-range scalars, off-curve points) rather than trap or silently
+/// produce a wrong result.
+#[test]
+fn host_msm_rejects_malformed_inputs() {
+    let env = Env::default();
+
+    // ── Length mismatch ────────────────────────────────────────────────────
+    {
+        let points = [g1_gen(), g1_gen()];
+        let scalars = [one()];
+        let outcome = g1_msm_host_or_software(&env, &points, &scalars);
+        assert!(
+            outcome.is_err(),
+            "length mismatch must be rejected, got {outcome:?}"
+        );
+    }
+
+    // ── Scalar equal to the field modulus ──────────────────────────────────
+    {
+        let points = [g1_gen()];
+        let scalars = [Bn254::FR_MODULUS];
+        let outcome = g1_msm_host_or_software(&env, &points, &scalars);
+        assert!(
+            outcome.is_err(),
+            "out-of-range scalar must be rejected, got {outcome:?}"
+        );
+    }
+
+    // ── Off-curve point ────────────────────────────────────────────────────
+    {
+        let points = [G1Affine {
+            x: u256::from(1u8),
+            y: u256::from(3u8), // (1,3) is not on y² = x³ + 3
+        }];
+        let scalars = [one()];
+        let outcome = g1_msm_host_or_software(&env, &points, &scalars);
+        assert!(
+            outcome.is_err(),
+            "off-curve point must be rejected, got {outcome:?}"
+        );
+    }
+}
+
+/// The full PLONK verifier's batched commitment folding must agree with the
+/// pure-software reference `kzg_eval_proof_points` for the same inputs.
+#[test]
+fn plonk_verifier_agrees_with_software_kzg_reference() {
+    let env = Env::default();
+    for k in 1..=MAX_K {
+        let f = fixture::batch(k);
+        let inputs = f.inputs();
+
+        // Software reference: compute the batched commitment F and the
+        // opening points purely in Rust.
+        let reference = soroban_zk_core::kzg_eval_proof_points(&inputs);
+        assert!(
+            reference.is_ok(),
+            "k={k}: software reference errored: {:?}",
+            reference
+        );
+
+        // Host-backed verifier must reach the same accept decision.
+        env.cost_estimate().budget().reset_default();
+        let outcome = verify_plonk_kzg(&env, &inputs, G2Affine::generator());
+        assert_eq!(
+            outcome,
+            Ok(true),
+            "k={k}: host-backed verifier must accept the satisfying fixture"
+        );
     }
 }

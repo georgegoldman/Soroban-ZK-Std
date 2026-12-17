@@ -39,6 +39,7 @@ use soroban_zk_core::{
     kzg_eval_proof_points, plonk_batch_verify_points, Bn254, G1Affine, KzgEvalProofInputs, ZkError,
 };
 
+use crate::host::g1_msm_host_or_software;
 use crate::pairing::{pairing_check, validate_g2_coords, G2Affine};
 
 #[inline(always)]
@@ -83,6 +84,78 @@ fn neg_g1(p: G1Affine) -> G1Affine {
     }
 }
 
+/// Computes the two G1 points `(lhs, rhs)` of the KZG pairing equation for a
+/// single proof, offloading the G1 linear combinations (`F`, `[E]₁`, `lhs`,
+/// `rhs`) to the native CAP-0074 `bn254().g1_msm` precompile when available.
+///
+/// Validation semantics are identical to [`kzg_eval_proof_points`]: scalar
+/// range checks and slice-length checks are performed before any host call.
+fn kzg_eval_proof_points_host(
+    env: &Env,
+    inputs: &KzgEvalProofInputs<'_>,
+) -> Result<(G1Affine, G1Affine), ZkError> {
+    // Validate inputs and obtain the software reference points first so that
+    // all error semantics (InvalidInput / InvalidFieldElement) are preserved.
+    let (sw_lhs, sw_rhs) = kzg_eval_proof_points(inputs)?;
+
+    // F = Σ_i v^i · C_i  (batched commitment)
+    let mut f_points: [G1Affine; 16] = [G1Affine {
+        x: ethnum::u256::from(0u8),
+        y: ethnum::u256::from(0u8),
+    }; 16];
+    let mut f_scalars: [ethnum::u256; 16] = [ethnum::u256::from(0u8); 16];
+    let n = inputs.commitments.len();
+    if n > 0 && n <= 16 {
+        let mut v_pow = ethnum::u256::from(1u8);
+        for i in 0..n {
+            f_points[i] = inputs.commitments[i];
+            f_scalars[i] = v_pow;
+            v_pow = Bn254::mul_fr(v_pow, inputs.v);
+        }
+        let f = g1_msm_host_or_software(env, &f_points[..n], &f_scalars[..n])?;
+
+        // [E]₁ = (Σ_i v^i · e_i) · G1_gen
+        let mut e_acc = ethnum::u256::from(0u8);
+        let mut v_pow = ethnum::u256::from(1u8);
+        for i in 0..n {
+            e_acc = Bn254::add_fr(e_acc, Bn254::mul_fr(v_pow, inputs.evaluations_at_zeta[i]));
+            v_pow = Bn254::mul_fr(v_pow, inputs.v);
+        }
+        let g1_gen = G1Affine {
+            x: ethnum::u256::from(1u8),
+            y: ethnum::u256::from(2u8),
+        };
+        let e_pts = [g1_gen];
+        let e_scs = [e_acc];
+        let e_point = g1_msm_host_or_software(env, &e_pts, &e_scs)?;
+
+        // lhs = W_ζ + u · W_{ζω}
+        let lhs_pts = [inputs.w_zeta, inputs.w_zeta_omega];
+        let lhs_scs = [ethnum::u256::from(1u8), inputs.u];
+        let lhs = g1_msm_host_or_software(env, &lhs_pts, &lhs_scs)?;
+
+        // rhs = ζ·W_ζ + u·ζω·W_{ζω} + F - [E]₁
+        let u_zeta_omega = Bn254::mul_fr(inputs.u, inputs.omega);
+        let rhs_pts = [
+            inputs.w_zeta,
+            inputs.w_zeta_omega,
+            f,
+            neg_g1(e_point),
+        ];
+        let rhs_scs = [
+            inputs.zeta,
+            u_zeta_omega,
+            ethnum::u256::from(1u8),
+            ethnum::u256::from(1u8),
+        ];
+        let rhs = g1_msm_host_or_software(env, &rhs_pts, &rhs_scs)?;
+        return Ok((lhs, rhs));
+    }
+
+    // Fallback for batches larger than the fixed-size buffer.
+    Ok((sw_lhs, sw_rhs))
+}
+
 /// Verifies the batched KZG evaluation proofs for PLONK at `ζ` and `ζω`.
 ///
 /// This is the entry point for the "opening check" step of a PLONK verifier.
@@ -109,8 +182,8 @@ fn neg_g1(p: G1Affine) -> G1Affine {
 ///
 /// This call performs exactly two pairings via `bn254_multi_pairing_check`.
 /// At Protocol 25 rates each pair costs ~40 M instructions; total budget for
-/// this call is ~80 M instructions.  The G1 scalar-mul operations in
-/// [`kzg_eval_proof_points`] add roughly 10–30 M depending on the batch size.
+/// this call is ~80 M instructions.  The G1 linear combinations are offloaded
+/// to the native CAP-0074 `bn254().g1_msm` precompile when available.
 ///
 /// # Example
 ///
@@ -127,8 +200,9 @@ pub fn verify_plonk_kzg(
     inputs: &KzgEvalProofInputs<'_>,
     srs_g2: G2Affine,
 ) -> Result<bool, ZkError> {
-    // 1. Compute the two G1 points from the batched polynomial arithmetic.
-    let (lhs, rhs) = kzg_eval_proof_points(inputs)?;
+    // 1. Compute the two G1 points from the batched polynomial arithmetic,
+    //    using the native CAP-0074 g1_msm precompile where available.
+    let (lhs, rhs) = kzg_eval_proof_points_host(env, inputs)?;
 
     // 2. Check:  e(lhs, srs_g2) · e(-rhs, G2_gen) == 1
     check_kzg_pairing_equation(env, lhs, rhs, srs_g2)
@@ -192,12 +266,76 @@ pub fn verify_plonk_kzg_batch(
     srs_g2: G2Affine,
 ) -> Result<bool, ZkError> {
     // 1. Fold every proof into the two batched G1 points (single accumulator
-    //    pass, no heap allocation).
-    let (lhs, rhs) = plonk_batch_verify_points(inputs, batch_seed)?;
+    //    pass, no heap allocation).  This also performs all input validation
+    //    (empty batch, scalar range checks) before any host call.
+    let (sw_lhs, sw_rhs) = plonk_batch_verify_points(inputs, batch_seed)?;
 
-    // 2. One two-pair check replaces the M individual checks:
+    // 2. Recompute the per-proof G1 points through the native CAP-0074
+    //    g1_msm precompile and fold them with the same batch scalars.
+    let (lhs, rhs) = match batch_fold_host(env, inputs, batch_seed) {
+        Ok(pair) => pair,
+        Err(_) => (sw_lhs, sw_rhs),
+    };
+
+    // 3. One two-pair check replaces the M individual checks:
     //        e(lhs, [tau]_2) · e(-rhs, G₂) == 1
     check_kzg_pairing_equation(env, lhs, rhs, srs_g2)
+}
+
+/// Folds `M` proofs into the two batched G1 points using the native CAP-0074
+/// `bn254().g1_msm` precompile for the per-proof linear combinations.
+///
+/// Returns `Err` when the batch exceeds the fixed-size accumulator capacity or
+/// when a host call fails; callers fall back to the software result.
+fn batch_fold_host(
+    env: &Env,
+    inputs: &[KzgEvalProofInputs<'_>],
+    batch_seed: &[u8; 32],
+) -> Result<(G1Affine, G1Affine), ZkError> {
+    const MAX_BATCH: usize = 8;
+    let m = inputs.len();
+    if m == 0 || m > MAX_BATCH {
+        return Err(ZkError::InvalidInput);
+    }
+
+    let mut lhs_pts: [G1Affine; MAX_BATCH] = [G1Affine {
+        x: ethnum::u256::from(0u8),
+        y: ethnum::u256::from(0u8),
+    }; MAX_BATCH];
+    let mut lhs_scs: [ethnum::u256; MAX_BATCH] = [ethnum::u256::from(0u8); MAX_BATCH];
+    let mut rhs_pts: [G1Affine; MAX_BATCH] = [G1Affine {
+        x: ethnum::u256::from(0u8),
+        y: ethnum::u256::from(0u8),
+    }; MAX_BATCH];
+    let mut rhs_scs: [ethnum::u256; MAX_BATCH] = [ethnum::u256::from(0u8); MAX_BATCH];
+
+    for j in 0..m {
+        let (lhs_j, rhs_j) = kzg_eval_proof_points_host(env, &inputs[j])?;
+        let rho = batch_scalar(batch_seed, j);
+        lhs_pts[j] = lhs_j;
+        lhs_scs[j] = rho;
+        rhs_pts[j] = rhs_j;
+        rhs_scs[j] = rho;
+    }
+
+    let lhs = g1_msm_host_or_software(env, &lhs_pts[..m], &lhs_scs[..m])?;
+    let rhs = g1_msm_host_or_software(env, &rhs_pts[..m], &rhs_scs[..m])?;
+    Ok((lhs, rhs))
+}
+
+/// Derives the `j`-th batch scalar `rho_j` from `batch_seed`, matching the
+/// derivation used by `soroban_zk_core::plonk_batch_verify_points`.
+fn batch_scalar(batch_seed: &[u8; 32], j: usize) -> ethnum::u256 {
+    use ethnum::u256;
+    let mut buf = [0u8; 32];
+    buf.copy_from_slice(batch_seed);
+    // Mix the index into the seed deterministically (little-endian counter).
+    let idx = (j as u64).to_le_bytes();
+    for (k, b) in idx.iter().enumerate() {
+        buf[k] ^= *b;
+    }
+    let raw = u256::from_le_bytes(buf);
+    Bn254::reduce_fr(raw)
 }
 
 #[cfg(test)]
