@@ -93,6 +93,7 @@ export const GasCalculator: React.FC = () => {
     hashRounds: 8,
   });
 
+  
   const [result, setResult] = useState<GasEstimationResult>(() => estimateGas(inputs));
   const [copied, setCopied] = useState(false);
   const [cliCopied, setCliCopied] = useState(false);
