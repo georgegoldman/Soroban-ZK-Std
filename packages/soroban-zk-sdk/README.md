@@ -81,7 +81,7 @@ Client-side checks cover the following. Coordinates must be `< q` and signals `<
 
 ## Errors
 
-The SDK throws `ZkSdkError` with a `code`: `INVALID_PROOF`, `INVALID_VERIFYING_KEY`, `INVALID_FIELD_ELEMENT`, `INVALID_ARGUMENT`, `INVALID_EVENT`, `SIMULATION_FAILED` or `RESTORE_REQUIRED`. On simulation failures, `ZkSimulationError.contractError` holds the `ZkContractError` (`1..=7`) when the host reported one.
+The SDK throws `ZkSdkError` with a `code`: `INVALID_PROOF`, `INVALID_VERIFYING_KEY`, `INVALID_FIELD_ELEMENT`, `INVALID_ARGUMENT`, `INVALID_EVENT`, `SIMULATION_FAILED` or `RESTORE_REQUIRED`. On simulation failures, `ZkSimulationError.contractError` holds the `ZkContractError` (`1..=8`) when the host reported one.
 
 ## Development
 
