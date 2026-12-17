@@ -1135,4 +1135,59 @@ mod tests {
         ];
         assert_parity(&env, &four);
     }
+
+    /// Absorb identical inputs into both `soroban_zk_std::poseidon2::Poseidon2Sponge`
+    /// and `soroban_zk_core::poseidon2::Poseidon2Sponge`, then compare `squeezes`
+    /// consecutive `squeeze()` outputs.
+    fn assert_sponge_parity(env: &Env, inputs: &[U256], squeezes: usize) {
+        let mut std_sponge = Poseidon2Sponge::new(env);
+        let mut core_sponge = soroban_zk_core::poseidon2::Poseidon2Sponge::new();
+
+        std_sponge.absorb(inputs);
+        let core_inputs: alloc::vec::Vec<eth_u256> = inputs.iter().map(to_ethnum).collect();
+        core_sponge.absorb(&core_inputs);
+
+        for squeeze_idx in 0..squeezes {
+            let std_out = to_ethnum(&std_sponge.squeeze());
+            let core_out = core_sponge.squeeze();
+            assert_eq!(
+                std_out,
+                core_out,
+                "Poseidon2Sponge std/core mismatch for {} input(s) at squeeze #{}: std={:#x}, core={:#x}",
+                inputs.len(),
+                squeeze_idx,
+                std_out,
+                core_out
+            );
+        }
+    }
+
+    #[test]
+    fn parity_std_and_core_sponge_outputs_match() {
+        let env = env();
+        let squeezes = 4;
+
+        let one = [U256::from_u128(&env, 42)];
+        let two = [U256::from_u128(&env, 1), U256::from_u128(&env, 2)];
+        let three = [
+            U256::from_u128(&env, 10),
+            U256::from_u128(&env, 20),
+            U256::from_u128(&env, 30),
+        ];
+        let eight = [
+            U256::from_u128(&env, 1),
+            U256::from_u128(&env, 2),
+            U256::from_u128(&env, 3),
+            U256::from_u128(&env, 4),
+            U256::from_u128(&env, 5),
+            U256::from_u128(&env, 6),
+            U256::from_u128(&env, 7),
+            U256::from_u128(&env, 8),
+        ];
+
+        assert_sponge_parity(&env, &one, squeezes);
+        assert_sponge_parity(&env, &two, squeezes);
+        assert_sponge_parity(&env, &three, squeezes);
+        assert_sponge_parity(&env, &eight, squeezes);
+    }
 }
