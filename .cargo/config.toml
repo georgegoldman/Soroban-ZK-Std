@@ -1,0 +1,6 @@
+[env]
+# soroban-sdk 29 refuses to compile wasm contracts unless the build system
+# declares support for spec-shaking v2 markers. Plain Cargo does not run the
+# stellar-cli post-build spec stripper, so WASM specs may keep unreachable
+# entries, but the binaries still build and run correctly.
+SOROBAN_SDK_BUILD_SYSTEM_SUPPORTS_SPEC_SHAKING_V2 = "1"
