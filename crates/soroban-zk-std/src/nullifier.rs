@@ -14,6 +14,10 @@
 //! nullifier = SHA-256( proof_bytes || public_inputs_bytes )
 //! ```
 //!
+//! When callers build `public_inputs_bytes` with [`inputs_to_bytes`], that
+//! buffer is itself length-prefixed (`u32_be(len) || elements`), so distinct
+//! input vectors can never be hashed to the same byte string.
+//!
 //! SHA-256 is computed with the project's own pure-software `sha256` gadget
 //! (`gadgets::hash::sha256`), so no new dependency is introduced. The
 //! concatenation of the proof with its public inputs ensures that the same
@@ -197,13 +201,25 @@ impl NullifierSet for NullifierStore {
 
 // ── Utility: serialize public inputs for hashing ─────────────────────────────
 
-/// Serialises a `Vec<U256>` of public inputs into a flat `Bytes` buffer
-/// (big-endian, 32 bytes per element) for inclusion in the nullifier hash.
+/// Serialises a `Vec<U256>` of public inputs into a flat `Bytes` buffer for
+/// inclusion in the nullifier hash.
+///
+/// The encoding is **length-prefixed** and injective:
+///
+/// ```text
+/// u32_be(inputs.len()) || input_0_be || input_1_be || ...
+/// ```
+///
+/// The leading four-byte big-endian element count makes the encoding self
+/// delimiting: `[]`, `[0]` and `[0, 0]` map to distinct byte strings, so two
+/// different public-input vectors can never collide in the nullifier hash.
+/// Each element is encoded as 32 big-endian bytes.
 ///
 /// This is provided as a convenience so callers do not need to reimplement
 /// the serialisation themselves.
 pub fn inputs_to_bytes(env: &Env, inputs: &soroban_sdk::Vec<soroban_sdk::U256>) -> Bytes {
     let mut buf = Bytes::new(env);
+    buf.extend_from_array(&inputs.len().to_be_bytes());
     for input in inputs.iter() {
         let be = input.to_be_bytes();
         let mut arr = [0u8; 32];
@@ -221,6 +237,7 @@ pub fn inputs_to_bytes(env: &Env, inputs: &soroban_sdk::Vec<soroban_sdk::U256>) 
 mod tests {
     use super::*;
     use crate::ZkContract;
+    use proptest::prelude::*;
     use soroban_sdk::{Bytes, Env, U256};
 
     fn env() -> Env {
@@ -346,9 +363,101 @@ mod tests {
             let inputs =
                 soroban_sdk::vec![&env, U256::from_u128(&env, 0), U256::from_u128(&env, 1)];
             let buf = inputs_to_bytes(&env, &inputs);
-            // Two 32-byte elements → 64 bytes.
-            assert_eq!(buf.len(), 64);
+            // 4-byte length prefix + two 32-byte elements.
+            assert_eq!(buf.len(), 4 + 2 * 32);
         });
+    }
+
+    /// Distinct vectors — notably `[]` vs `[0]` — must never encode to the
+    /// same bytes, otherwise they would collide in the nullifier hash.
+    #[test]
+    fn distinct_vectors_produce_distinct_bytes() {
+        let (env, id) = setup();
+        env.as_contract(&id, || {
+            let empty = soroban_sdk::vec![&env];
+            let zero = soroban_sdk::vec![&env, U256::from_u128(&env, 0)];
+            let one = soroban_sdk::vec![&env, U256::from_u128(&env, 1)];
+            let zero_zero =
+                soroban_sdk::vec![&env, U256::from_u128(&env, 0), U256::from_u128(&env, 0),];
+
+            let empty_bytes = inputs_to_bytes(&env, &empty);
+            let zero_bytes = inputs_to_bytes(&env, &zero);
+            let one_bytes = inputs_to_bytes(&env, &one);
+            let zero_zero_bytes = inputs_to_bytes(&env, &zero_zero);
+
+            assert_ne!(empty_bytes, zero_bytes);
+            assert_ne!(zero_bytes, one_bytes);
+            assert_ne!(zero_bytes, zero_zero_bytes);
+            assert_ne!(empty_bytes, zero_zero_bytes);
+            assert_ne!(one_bytes, zero_zero_bytes);
+
+            // Encoding stays deterministic for equal vectors.
+            assert_eq!(inputs_to_bytes(&env, &zero), zero_bytes);
+        });
+    }
+
+    /// The documented four-byte big-endian element count must lead the buffer.
+    #[test]
+    fn length_prefix_is_present_as_documented() {
+        let (env, id) = setup();
+        env.as_contract(&id, || {
+            let inputs =
+                soroban_sdk::vec![&env, U256::from_u128(&env, 0), U256::from_u128(&env, 1),];
+            let buf = inputs_to_bytes(&env, &inputs);
+
+            assert_eq!(buf.len(), 4 + 2 * 32);
+            assert_eq!(
+                &[buf.get(0), buf.get(1), buf.get(2), buf.get(3)],
+                &[Some(0), Some(0), Some(0), Some(2)],
+            );
+
+            // Payload: 32 big-endian bytes per element after the prefix.
+            assert_eq!(buf.get(4), Some(0));
+            assert_eq!(buf.get(35), Some(0));
+            assert_eq!(buf.get(36), Some(0));
+            assert_eq!(buf.get(67), Some(1));
+
+            // An empty vector still carries a zero-count prefix.
+            let empty = soroban_sdk::vec![&env];
+            let empty_buf = inputs_to_bytes(&env, &empty);
+            assert_eq!(empty_buf.len(), 4);
+            assert_eq!(
+                &[
+                    empty_buf.get(0),
+                    empty_buf.get(1),
+                    empty_buf.get(2),
+                    empty_buf.get(3),
+                ],
+                &[Some(0), Some(0), Some(0), Some(0)],
+            );
+        });
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+
+        /// Fuzz random input vectors: two different vectors must never produce
+        /// the same bytes, since that would collide in the nullifier hash.
+        #[test]
+        fn fuzz_inputs_to_bytes_has_no_collisions(
+            lhs in prop::collection::vec(any::<[u8; 32]>(), 0..8),
+            rhs in prop::collection::vec(any::<[u8; 32]>(), 0..8),
+        ) {
+            let env = env();
+            let to_inputs = |raw: &[[u8; 32]]| {
+                let mut inputs = soroban_sdk::Vec::new(&env);
+                for b in raw {
+                    inputs.push_back(U256::from_be_bytes(&env, &Bytes::from_array(&env, b)));
+                }
+                inputs
+            };
+            let lhs_inputs = to_inputs(&lhs);
+            let rhs_inputs = to_inputs(&rhs);
+            let lhs_bytes = inputs_to_bytes(&env, &lhs_inputs);
+            let rhs_bytes = inputs_to_bytes(&env, &rhs_inputs);
+
+            prop_assert_eq!(lhs_bytes == rhs_bytes, lhs == rhs);
+        }
     }
 
     #[test]
