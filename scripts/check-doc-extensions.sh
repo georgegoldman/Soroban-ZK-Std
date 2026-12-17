@@ -7,6 +7,11 @@ set -euo pipefail
 DOCS_DIR="${1:-docs}"
 VIOLATIONS=0
 
+if [ ! -d "$DOCS_DIR" ]; then
+  echo "ERROR: Documentation directory '${DOCS_DIR}' does not exist." >&2
+  exit 1
+fi
+
 while IFS= read -r -d '' file; do
   rel="${file#./}"
   echo "ERROR: Documentation files must use .mdx. Move ${rel} -> ${rel%.md}.mdx" >&2
