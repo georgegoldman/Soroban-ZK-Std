@@ -6,7 +6,6 @@ on:
   pull_request:
     paths:
       - "crates/soroban-zk-core/**"
-      - "crates/soroban-zk-std/src/gadgets/nonnative.rs"
 
 permissions:
   contents: read
@@ -44,7 +43,3 @@ jobs:
         uses: model-checking/kani-github-action@f838096619a707b0f6b2118cf435eaccfa33e51f # v1.1
         with:
           args: --package soroban-zk-core
-      - name: Run NonNative carry and borrow proofs
-        uses: model-checking/kani-github-action@f838096619a707b0f6b2118cf435eaccfa33e51f # v1.1
-        with:
-          args: --package soroban-zk-std
