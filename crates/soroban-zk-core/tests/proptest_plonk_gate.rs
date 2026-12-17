@@ -310,3 +310,147 @@ proptest! {
         prop_assert_eq!(build(), build());
     }
 }
+
+// ── 5. Fixed (hand-computed) test vectors for `evaluate_arithmetic_gate` ────
+//
+// PLONK 3-wire arithmetic gate formula over BN254 Fr (modulus r = Bn254::FR_MODULUS):
+//
+//     R = q_L * a + q_R * b + q_O * c + q_M * (a * b) + q_C  (mod r)
+//
+// A trace (a, b, c) satisfies the gate if and only if R == 0 (mod r).
+// These deterministic vectors complement the randomized proptests above so
+// regressions can be reproduced without a proptest seed.
+
+#[test]
+fn fixed_vector_pure_addition_gate() {
+    // Pure addition gate: a + b = c  <=>  q_L = 1, q_R = 1, q_O = -1, q_M = 0, q_C = 0
+    // Formula: 1*a + 1*b + (-1)*c + 0*(a*b) + 0 (mod r)
+    let neg_one = Bn254::FR_MODULUS - ONE;
+
+    // Satisfied: 1*7 + 1*11 + (-1)*18 + 0*(7*11) + 0 = 7 + 11 - 18 = 0 (mod r)
+    let res_sat = evaluate_arithmetic_gate(
+        ONE,
+        ONE,
+        neg_one,
+        ZERO,
+        ZERO,
+        u256::from(7u8),
+        u256::from(11u8),
+        u256::from(18u8),
+    );
+    assert_eq!(res_sat, ZERO);
+
+    // Unsatisfied (c off by +1): 1*7 + 1*11 + (-1)*19 + 0 + 0 = -1 = r - 1 (mod r)
+    let res_bad = evaluate_arithmetic_gate(
+        ONE,
+        ONE,
+        neg_one,
+        ZERO,
+        ZERO,
+        u256::from(7u8),
+        u256::from(11u8),
+        u256::from(19u8),
+    );
+    assert_eq!(res_bad, neg_one);
+
+    // Pure linear sum (q_O = 0): 1*7 + 1*11 + 0*99 + 0*(7*11) + 0 = 18 (mod r)
+    let res_sum = evaluate_arithmetic_gate(
+        ONE,
+        ONE,
+        ZERO,
+        ZERO,
+        ZERO,
+        u256::from(7u8),
+        u256::from(11u8),
+        u256::from(99u8),
+    );
+    assert_eq!(res_sum, u256::from(18u8));
+}
+
+#[test]
+fn fixed_vector_pure_multiplication_gate() {
+    // Pure multiplication gate: a * b = c  <=>  q_L = 0, q_R = 0, q_O = -1, q_M = 1, q_C = 0
+    // Formula: 0*a + 0*b + (-1)*c + 1*(a*b) + 0 (mod r)
+    let neg_one = Bn254::FR_MODULUS - ONE;
+
+    // Satisfied: 0*6 + 0*7 + (-1)*42 + 1*(6*7) + 0 = -42 + 42 = 0 (mod r)
+    let res_sat = evaluate_arithmetic_gate(
+        ZERO,
+        ZERO,
+        neg_one,
+        ONE,
+        ZERO,
+        u256::from(6u8),
+        u256::from(7u8),
+        u256::from(42u8),
+    );
+    assert_eq!(res_sat, ZERO);
+
+    // Unsatisfied (c = 40): 0*6 + 0*7 + (-1)*40 + 1*(6*7) + 0 = 42 - 40 = 2 (mod r)
+    let res_bad = evaluate_arithmetic_gate(
+        ZERO,
+        ZERO,
+        neg_one,
+        ONE,
+        ZERO,
+        u256::from(6u8),
+        u256::from(7u8),
+        u256::from(40u8),
+    );
+    assert_eq!(res_bad, u256::from(2u8));
+
+    // Pure product (q_O = 0): 0*6 + 0*7 + 0*99 + 1*(6*7) + 0 = 42 (mod r)
+    let res_prod = evaluate_arithmetic_gate(
+        ZERO,
+        ZERO,
+        ZERO,
+        ONE,
+        ZERO,
+        u256::from(6u8),
+        u256::from(7u8),
+        u256::from(99u8),
+    );
+    assert_eq!(res_prod, u256::from(42u8));
+}
+
+#[test]
+fn fixed_vector_constant_gate() {
+    // Constant gate: q_L = 0, q_R = 0, q_O = 0, q_M = 0, q_C = k
+    // Formula: 0*a + 0*b + 0*c + 0*(a*b) + q_C = q_C (mod r)
+    let q_c = u256::from(1337u16);
+    let res = evaluate_arithmetic_gate(
+        ZERO,
+        ZERO,
+        ZERO,
+        ZERO,
+        q_c,
+        u256::from(12u8),
+        u256::from(34u8),
+        u256::from(56u8),
+    );
+    assert_eq!(res, q_c);
+
+    // Constant wire binding (a = 42): q_L = 1, q_C = -42, all other selectors 0
+    // Formula: 1*42 + 0*0 + 0*0 + 0*(42*0) + (r - 42) = 0 (mod r)
+    let neg_42 = Bn254::FR_MODULUS - u256::from(42u8);
+    let res_bound =
+        evaluate_arithmetic_gate(ONE, ZERO, ZERO, ZERO, neg_42, u256::from(42u8), ZERO, ZERO);
+    assert_eq!(res_bound, ZERO);
+}
+
+#[test]
+fn fixed_vector_all_selectors_zero() {
+    // All selectors zero: q_L = q_R = q_O = q_M = q_C = 0
+    // Formula: 0*a + 0*b + 0*c + 0*(a*b) + 0 = 0 (mod r) for any wire values
+    let res = evaluate_arithmetic_gate(
+        ZERO,
+        ZERO,
+        ZERO,
+        ZERO,
+        ZERO,
+        u256::from(123u8),
+        u256::from(456u16),
+        u256::from(789u16),
+    );
+    assert_eq!(res, ZERO);
+}
