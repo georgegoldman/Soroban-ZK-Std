@@ -1197,3 +1197,92 @@ fn is_complete_returns_false_during_rounds_and_true_at_end() {
     vs.apply_round(rc, challenge(5)).unwrap();
     assert!(vs.state().is_complete());
 }
+
+// ============================================================================
+// 11. IpaRoundCommitments::new — valid, identity, off-curve, equality & clone
+// ============================================================================
+
+/// `IpaRoundCommitments::new` stores valid distinct curve points in `l` and `r`.
+#[test]
+fn round_commitments_new_stores_valid_points() {
+    let l = g1_gen();
+    let r = g1_2gen();
+    let rc = IpaRoundCommitments::new(l, r);
+
+    assert_eq!(rc.l, l);
+    assert_eq!(rc.r, r);
+    assert_ne!(rc.l, rc.r);
+
+    let rc2 = IpaRoundCommitments::new(g1_2gen(), g1_3gen());
+    assert_eq!(rc2.l, g1_2gen());
+    assert_eq!(rc2.r, g1_3gen());
+}
+
+/// `IpaRoundCommitments::new` accepts identity points `(0, 0)` in either or
+/// both positions without error, storing them verbatim.
+#[test]
+fn round_commitments_new_accepts_identity_points() {
+    let both_id = IpaRoundCommitments::new(identity(), identity());
+    assert_eq!(both_id.l, identity());
+    assert_eq!(both_id.r, identity());
+
+    let left_id = IpaRoundCommitments::new(identity(), g1_gen());
+    assert_eq!(left_id.l, identity());
+    assert_eq!(left_id.r, g1_gen());
+
+    let right_id = IpaRoundCommitments::new(g1_gen(), identity());
+    assert_eq!(right_id.l, g1_gen());
+    assert_eq!(right_id.r, identity());
+}
+
+/// `IpaRoundCommitments::new` is an infallible structural constructor: it
+/// stores off-curve coordinates verbatim without panicking (curve validation
+/// is deferred to the verifier loop as documented).
+#[test]
+fn round_commitments_new_stores_off_curve_points_as_documented() {
+    // On BN254 G1 (y² = x³ + 3), x = 1 requires y² = 4 (y = 2), so (1, 1) is off-curve.
+    let off_curve = G1Affine {
+        x: u256::from(1u8),
+        y: u256::from(1u8),
+    };
+
+    let rc_left = IpaRoundCommitments::new(off_curve, g1_gen());
+    assert_eq!(rc_left.l, off_curve);
+    assert_eq!(rc_left.r, g1_gen());
+
+    let rc_right = IpaRoundCommitments::new(g1_gen(), off_curve);
+    assert_eq!(rc_right.l, g1_gen());
+    assert_eq!(rc_right.r, off_curve);
+
+    let rc_both = IpaRoundCommitments::new(off_curve, off_curve);
+    assert_eq!(rc_both.l, off_curve);
+    assert_eq!(rc_both.r, off_curve);
+}
+
+/// `IpaRoundCommitments` implements `PartialEq`, `Eq`, `Clone`, and `Copy`.
+#[test]
+fn round_commitments_equality_and_clone_behaviour() {
+    fn clone_via_trait<T: Clone>(value: &T) -> T {
+        value.clone()
+    }
+
+    let a = IpaRoundCommitments::new(g1_gen(), g1_2gen());
+    let b = IpaRoundCommitments::new(g1_gen(), g1_2gen());
+    let diff_l = IpaRoundCommitments::new(g1_3gen(), g1_2gen());
+    let diff_r = IpaRoundCommitments::new(g1_gen(), g1_3gen());
+    let swapped = IpaRoundCommitments::new(g1_2gen(), g1_gen());
+
+    // PartialEq / Eq
+    assert_eq!(a, b);
+    assert_ne!(a, diff_l);
+    assert_ne!(a, diff_r);
+    assert_ne!(a, swapped);
+
+    // Clone and Copy
+    let cloned = clone_via_trait(&a);
+    let copied = a;
+    assert_eq!(cloned, a);
+    assert_eq!(copied, a);
+    assert_eq!(cloned.l, a.l);
+    assert_eq!(cloned.r, a.r);
+}
