@@ -2,10 +2,12 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
+import { useRouter, useSearchParams, usePathname } from 'next/navigation';
 import { ArrowLeft } from 'lucide-react';
-import { ProofType, GasCalculatorInputs, GasEstimationResult } from '../../types/gas';
-import { mockProofConfigs } from '../../data/mockProofConfigs';
-import { estimateGas } from '../../utils/gasEstimators';
+import { ProofType, GasCalculatorInputs, GasEstimationResult } from '@/types/gas';
+import { mockProofConfigs } from '@/data/mockProofConfigs';
+import { estimateGas } from '@/utils/gasEstimators';
+import { encodeInputs, getInputsFromSearchParams } from '@/utils/urlParams';
 
 const proofTypes = Object.keys(mockProofConfigs) as ProofType[];
 
@@ -79,21 +81,22 @@ export function getStellarCliCommand(proofType: ProofType): string {
   --id <CONTRACT_ID> \\
   --source <IDENTITY> \\
   --network testnet \\
-  -- \\
+  \\
   ${methodByProofType[proofType]}`;
 }
 
 export const GasCalculator: React.FC = () => {
-  const [inputs, setInputs] = useState<GasCalculatorInputs>({
-    proofType: 'Groth16',
-    constraints: 1000,
-    proofSize: 256,
-    publicInputs: 1,
-    iterationCount: 1,
-    hashRounds: 8,
-  });
+  const router = useRouter();
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
 
-  const [result, setResult] = useState<GasEstimationResult>(() => estimateGas(inputs));
+  // Initialize state from URL search params or defaults
+  const [inputs, setInputs] = useState<GasCalculatorInputs>(() =>
+    getInputsFromSearchParams(searchParams)
+  );
+  const [result, setResult] = useState<GasEstimationResult>(() =>
+    estimateGas(inputs)
+  );
   const [copied, setCopied] = useState(false);
   const [cliCopied, setCliCopied] = useState(false);
   const copyResetTimer = useRef<ReturnType<typeof setTimeout>>();
@@ -105,7 +108,9 @@ export const GasCalculator: React.FC = () => {
   );
   const stellarCliCommand = getStellarCliCommand(inputs.proofType);
 
-  const handleInputChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
+  const handleInputChange = (
+    e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>
+  ) => {
     const { name, value } = e.target;
     const nextInputs = {
       ...inputs,
@@ -113,6 +118,10 @@ export const GasCalculator: React.FC = () => {
     };
     setInputs(nextInputs);
     setResult(estimateGas(nextInputs));
+    
+    // Update URL with new inputs
+    const params = encodeInputs(nextInputs);
+    router.replace(`${pathname}?${params.toString()}`, { scroll: false });
   };
 
   const config = mockProofConfigs[inputs.proofType];

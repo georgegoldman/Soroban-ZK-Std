@@ -164,7 +164,7 @@ describe("simulateAndAssembleZkTx", () => {
   });
 
   it("maps every ZkContractError code to a readable error", async () => {
-    for (let code = 1; code <= 7; code++) {
+    for (let code = 1; code <= 8; code++) {
       const err = await rejection(
         simulateAndAssembleZkTx(
           rawServer({
@@ -197,8 +197,9 @@ describe("simulateAndAssembleZkTx", () => {
     expect(budget.contractError).toBeUndefined();
     expect(budget.message).toBe("simulation failed: HostError: Error(Budget, ExceededLimit)");
 
-    expect(parseZkContractError("HostError: Error(Contract, #8)")).toBeUndefined();
+    expect(parseZkContractError("HostError: Error(Contract, #8)")).toBe(ZkContractError.VerificationFailed);
     expect(parseZkContractError("HostError: Error(Contract, #0)")).toBeUndefined();
+    expect(parseZkContractError("HostError: Error(Contract, #9)")).toBeUndefined();
     expect(parseZkContractError("Error(Contract,#2)")).toBe(ZkContractError.InvalidInput);
   });
 
