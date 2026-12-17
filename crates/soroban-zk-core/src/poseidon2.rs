@@ -857,6 +857,7 @@ pub fn hash_to_fr(bytes: &[u8]) -> u256 {
 
 #[cfg(test)]
 mod tests {
+    use proptest::prelude::*;
     use super::*;
 
     #[test]
@@ -946,6 +947,48 @@ mod tests {
     fn hash_to_fq_in_fq_range() {
         let h = hash_to_fq(b"test");
         assert!(h < Bn254::FQ_MODULUS);
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config::with_cases(32))]
+
+        #[test]
+        #[cfg_attr(miri, ignore)]
+        fn hash_to_fq_range_and_deterministic_for_arbitrary_bytes(
+            bytes in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..=1024)
+        ) {
+            let first = hash_to_fq(&bytes);
+            let second = hash_to_fq(&bytes);
+
+            prop_assert!(first < Bn254::FQ_MODULUS);
+            prop_assert_eq!(first, second);
+        }
+
+        #[test]
+        #[cfg_attr(miri, ignore)]
+        fn hash_to_fr_range_and_deterministic_for_arbitrary_bytes(
+            bytes in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..=1024)
+        ) {
+            let first = hash_to_fr(&bytes);
+            let second = hash_to_fr(&bytes);
+
+            prop_assert!(first < Bn254::FR_MODULUS);
+            prop_assert_eq!(first, second);
+        }
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn hash_to_field_handles_empty_and_1_kb_inputs() {
+        for bytes in [&[][..], &[42u8; 1024][..]] {
+            let fq = hash_to_fq(bytes);
+            let fr = hash_to_fr(bytes);
+
+            assert!(fq < Bn254::FQ_MODULUS);
+            assert!(fr < Bn254::FR_MODULUS);
+            assert_eq!(fq, hash_to_fq(bytes));
+            assert_eq!(fr, hash_to_fr(bytes));
+        }
     }
 
     #[test]
