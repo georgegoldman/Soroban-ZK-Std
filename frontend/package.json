@@ -4,11 +4,12 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
-    "prebuild": "node scripts/fetch-github-versions.mjs && node scripts/generate-api-docs.mjs && node scripts/generate-rss.mjs",
+    "prebuild": "node scripts/fetch-github-versions.mjs && node scripts/generate-api-docs.mjs && node scripts/generate-search-index.mjs && node scripts/generate-rss.mjs",
     "build": "next build",
     "start": "next start",
     "lint": "next lint",
     "generate-api-docs": "node scripts/generate-api-docs.mjs",
+    "generate-search-index": "node scripts/generate-search-index.mjs",
     "generate-rss": "node scripts/generate-rss.mjs",
     "test": "jest",
     "test:e2e": "playwright test",

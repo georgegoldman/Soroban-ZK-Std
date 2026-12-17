@@ -66,6 +66,7 @@ export const navigation: NavItem[] = [
     title: "Reference",
     children: [
       { title: "ZK Cryptography Glossary", href: "/docs/zk-cryptography-glossary" },
+      { title: "Rust API Reference", href: "/docs/api" },
     ],
   },
 ];
