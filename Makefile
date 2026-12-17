@@ -1,5 +1,5 @@
-.PHONY: all ci ci-rust guard hooks security-check fmt fmt-check clippy test test-release \
-	build-wasm build-wasm-verifier wasm-size wasm-size-check docs-check bench clean
+.PHONY: all ci ci-rust guard hooks security-check fmt fmt-check clippy test test-release test-core-no-default \
+	build-wasm build-wasm-verifier build-wasm-core-no-default wasm-size wasm-size-check docs-check bench clean
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Dev default: type `make` to format in place, lint, test, and build WASM.
@@ -15,7 +15,7 @@ all: fmt clippy test build-wasm
 ci: ci-rust docs-check
 	@echo "✅ Local CI mirror passed (Rust + docs)."
 
-ci-rust: security-check fmt-check clippy test-release wasm-size-check
+ci-rust: security-check fmt-check clippy test-release test-core-no-default build-wasm-core-no-default wasm-size-check
 	@echo "✅ Rust CI checks passed."
 
 # ── Contributor Guard ────────────────────────────────────────────────────────
@@ -63,6 +63,11 @@ test-release:
 	@echo "Running test suite (release)..."
 	cargo test --release
 
+# Verify soroban-zk-core tests pass without default features enabled.
+test-core-no-default:
+	@echo "Running soroban-zk-core tests (no default features)..."
+	cargo test -p soroban-zk-core --no-default-features
+
 # ── WASM ─────────────────────────────────────────────────────────────────────
 build-wasm:
 	@echo "Building Soroban WASM contracts..."
@@ -73,6 +78,11 @@ build-wasm:
 build-wasm-verifier:
 	@echo "Building verifier-sample contract WASM..."
 	cargo build --target wasm32v1-none --release -p verifier-sample
+
+# Verify soroban-zk-core builds as no_std for WASM without default features.
+build-wasm-core-no-default:
+	@echo "Building soroban-zk-core WASM (no default features)..."
+	cargo build -p soroban-zk-core --no-default-features --target wasm32v1-none
 
 # Report sizes of all contract WASM artifacts in the release directory.
 # The core math module target is < 12 KB per issue #4.
