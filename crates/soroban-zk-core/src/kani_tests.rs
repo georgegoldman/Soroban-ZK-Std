@@ -7,7 +7,7 @@
 mod tests {
     use crate::sha256_padding::{padded_length, BLOCK_SIZE, MAX_INPUT_BYTES};
     use crate::zeroize::SensitiveBuffer;
-    use crate::{from_limbs, montgomery_mul, to_limbs, Bn254, FR_N, FR_N0INV, FQ_N, FQ_N0INV};
+    use crate::{from_limbs, montgomery_mul, to_limbs, Bn254, FQ_N, FQ_N0INV, FR_N, FR_N0INV};
 
     #[inline(always)]
     fn any_u256() -> ethnum::u256 {
@@ -27,12 +27,7 @@ mod tests {
         kani::assume(a < Bn254::FR_MODULUS);
         kani::assume(b < Bn254::FR_MODULUS);
 
-        let result = from_limbs(&montgomery_mul(
-            to_limbs(a),
-            to_limbs(b),
-            FR_N,
-            FR_N0INV,
-        ));
+        let result = from_limbs(&montgomery_mul(to_limbs(a), to_limbs(b), FR_N, FR_N0INV));
         assert!(result < Bn254::FR_MODULUS);
     }
 
@@ -45,12 +40,7 @@ mod tests {
         kani::assume(a < Bn254::FQ_MODULUS);
         kani::assume(b < Bn254::FQ_MODULUS);
 
-        let result = from_limbs(&montgomery_mul(
-            to_limbs(a),
-            to_limbs(b),
-            FQ_N,
-            FQ_N0INV,
-        ));
+        let result = from_limbs(&montgomery_mul(to_limbs(a), to_limbs(b), FQ_N, FQ_N0INV));
         assert!(result < Bn254::FQ_MODULUS);
     }
 
