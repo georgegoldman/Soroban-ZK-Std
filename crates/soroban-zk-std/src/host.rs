@@ -23,7 +23,9 @@
 
 use ethnum::u256;
 #[cfg(not(feature = "software-fallback"))]
-use soroban_sdk::crypto::bn254::{Bn254G1Affine as SdkG1Affine, Bn254G2Affine as SdkG2Affine};
+use soroban_sdk::crypto::bn254::{
+    Bn254G1Affine as SdkG1Affine, Bn254G2Affine as SdkG2Affine, Bn254Fr as SdkFr,
+};
 use soroban_sdk::Env;
 #[cfg(not(feature = "software-fallback"))]
 use soroban_sdk::{BytesN, Vec};
@@ -193,6 +195,145 @@ pub fn pairing_check_host(env: &Env, pairs: &[(G1Affine, G2Affine)]) -> Result<b
     let (vp1, vp2) = build_host_vecs(env, pairs);
     // The native CAP-0075 call. Traps are unrecoverable (see doc above).
     Ok(env.crypto().bn254().pairing_check(vp1, vp2))
+}
+
+// ===========================================================================
+// G1 multi-scalar multiplication (CAP-0074)
+// ===========================================================================
+
+/// Returns `true` if the affine point is the group identity (the point at
+/// infinity), encoded as `(0, 0)` in the host layout.
+fn is_g1_identity(p: &G1Affine) -> bool {
+    p.x == u256::ZERO && p.y == u256::ZERO
+}
+
+/// Returns `true` if the scalar is zero.
+fn is_fr_zero(s: &Fr) -> bool {
+    s.inner() == u256::ZERO
+}
+
+/// Pure-software G1 multi-scalar multiplication: computes
+/// `sum_i scalars[i] * points[i]` using double-and-add, with no host
+/// dependency. Used as the fallback when the native CAP-0074 host precompile
+/// is unavailable (e.g. `software-fallback` builds or non-wasm targets).
+///
+/// Identity points and zero scalars are skipped; an empty (or all-zero)
+/// input yields the identity point `(0, 0)`.
+pub fn g1_msm_software(points: &[G1Affine], scalars: &[Fr]) -> Result<G1Affine, ZkError> {
+    if points.len() != scalars.len() {
+        return Err(ZkError::InvalidInput);
+    }
+    let mut acc = G1Affine {
+        x: u256::ZERO,
+        y: u256::ZERO,
+    };
+    for (p, s) in points.iter().zip(scalars.iter()) {
+        if is_g1_identity(p) || is_fr_zero(s) {
+            continue;
+        }
+        if !Bn254::is_valid_g1_subgroup(p.x, p.y) {
+            return Err(ZkError::InvalidInput);
+        }
+        let term = Bn254::g1_scalar_mul(p, s);
+        acc = Bn254::g1_add(&acc, &term);
+    }
+    Ok(acc)
+}
+
+/// Invokes the native CAP-0074 `bn254_g1_msm` host function via the public
+/// Soroban SDK binding.
+///
+/// Identity points and zero scalars are filtered out before the call so the
+/// host never sees degenerate inputs. Returns `None` if the host call traps
+/// (unrecoverable) — callers should prefer [`g1_msm_host_or_software`].
+#[cfg(not(feature = "software-fallback"))]
+fn g1_msm_host(env: &Env, points: &[G1Affine], scalars: &[Fr]) -> Option<G1Affine> {
+    let mut vp: Vec<SdkG1Affine> = Vec::new(env);
+    let mut vs: Vec<SdkFr> = Vec::new(env);
+    for (p, s) in points.iter().zip(scalars.iter()) {
+        if is_g1_identity(p) || is_fr_zero(s) {
+            continue;
+        }
+        vp.push_back(SdkG1Affine::from_bytes(BytesN::from_array(
+            env,
+            &g1_to_host_bytes(p),
+        )));
+        vs.push_back(SdkFr::from_bytes(BytesN::from_array(
+            env,
+            &fr_to_host_bytes(s),
+        )));
+    }
+    if vp.is_empty() {
+        return Some(G1Affine {
+            x: u256::ZERO,
+            y: u256::ZERO,
+        });
+    }
+    let res = env.crypto().bn254().g1_msm(vp, vs);
+    let bytes = res.to_bytes();
+    let mut buf = [0u8; HOST_G1_SIZE];
+    buf.copy_from_slice(&bytes.to_array());
+    g1_from_host_bytes(&buf).ok()
+}
+
+/// Computes the G1 multi-scalar multiplication `sum_i scalars[i] * points[i]`,
+/// preferring the native CAP-0074 `bn254_g1_msm` host precompile and falling
+/// back to [`g1_msm_software`] when the host is unavailable.
+///
+/// # Validation
+/// - Returns [`ZkError::InvalidInput`] if `points.len() != scalars.len()`.
+/// - Empty inputs and all-zero scalar inputs short-circuit to the identity
+///   point `(0, 0)` without touching the host.
+/// - Identity points and zero scalars are filtered out before the host call.
+/// - Non-identity points are validated for curve membership and prime-order
+///   subgroup membership before any host call, converting malformed inputs
+///   into a recoverable [`ZkError::InvalidInput`] rather than a host trap.
+pub fn g1_msm_host_or_software(
+    env: &Env,
+    points: &[G1Affine],
+    scalars: &[Fr],
+) -> Result<G1Affine, ZkError> {
+    if points.len() != scalars.len() {
+        return Err(ZkError::InvalidInput);
+    }
+
+    // Short-circuit empty inputs and all-zero scalars to the identity.
+    let mut any_nonzero = false;
+    for (p, s) in points.iter().zip(scalars.iter()) {
+        if !is_g1_identity(p) && !is_fr_zero(s) {
+            any_nonzero = true;
+            break;
+        }
+    }
+    if !any_nonzero {
+        return Ok(G1Affine {
+            x: u256::ZERO,
+            y: u256::ZERO,
+        });
+    }
+
+    // Validate every non-identity point before touching the host.
+    for (p, s) in points.iter().zip(scalars.iter()) {
+        if is_g1_identity(p) || is_fr_zero(s) {
+            continue;
+        }
+        if !Bn254::is_valid_g1_subgroup(p.x, p.y) {
+            return Err(ZkError::InvalidInput);
+        }
+    }
+
+    #[cfg(feature = "software-fallback")]
+    {
+        let _ = env;
+        g1_msm_software(points, scalars)
+    }
+    #[cfg(not(feature = "software-fallback"))]
+    {
+        match g1_msm_host(env, points, scalars) {
+            Some(res) => Ok(res),
+            None => g1_msm_software(points, scalars),
+        }
+    }
 }
 
 // ===========================================================================
@@ -412,5 +553,83 @@ mod tests {
     fn pairing_check_rejects_empty_input() {
         let env = Env::default();
         assert_eq!(pairing_check(&env, &[]), Err(ZkError::InvalidInput));
+    }
+
+    // --- G1 MSM helper -------------------------------------------------------
+
+    #[test]
+    fn g1_msm_rejects_mismatched_lengths() {
+        let env = Env::default();
+        let points = [g1_generator()];
+        let scalars: [Fr; 0] = [];
+        assert_eq!(
+            g1_msm_host_or_software(&env, &points, &scalars),
+            Err(ZkError::InvalidInput)
+        );
+    }
+
+    #[test]
+    fn g1_msm_empty_input_is_identity() {
+        let env = Env::default();
+        let res = g1_msm_host_or_software(&env, &[], &[]).unwrap();
+        assert_eq!(res.x, u256::ZERO);
+        assert_eq!(res.y, u256::ZERO);
+    }
+
+    #[test]
+    fn g1_msm_zero_scalar_is_identity() {
+        let env = Env::default();
+        let points = [g1_generator()];
+        let scalars = [Fr::safe_from(u256::ZERO).unwrap()];
+        let res = g1_msm_host_or_software(&env, &points, &scalars).unwrap();
+        assert_eq!(res.x, u256::ZERO);
+        assert_eq!(res.y, u256::ZERO);
+    }
+
+    #[test]
+    fn g1_msm_identity_point_is_skipped() {
+        let env = Env::default();
+        let identity = G1Affine {
+            x: u256::ZERO,
+            y: u256::ZERO,
+        };
+        let points = [identity, g1_generator()];
+        let scalars = [
+            Fr::safe_from(u256::from(7u8)).unwrap(),
+            Fr::safe_from(u256::from(1u8)).unwrap(),
+        ];
+        let res = g1_msm_host_or_software(&env, &points, &scalars).unwrap();
+        assert_eq!(res, g1_generator());
+    }
+
+    #[test]
+    fn g1_msm_matches_software_fallback() {
+        let env = Env::default();
+        let points = [g1_generator(), g1_generator_neg()];
+        let scalars = [
+            Fr::safe_from(u256::from(3u8)).unwrap(),
+            Fr::safe_from(u256::from(3u8)).unwrap(),
+        ];
+        let host_res = g1_msm_host_or_software(&env, &points, &scalars).unwrap();
+        let sw_res = g1_msm_software(&points, &scalars).unwrap();
+        assert_eq!(host_res, sw_res);
+        // 3*G + 3*(-G) = identity
+        assert_eq!(host_res.x, u256::ZERO);
+        assert_eq!(host_res.y, u256::ZERO);
+    }
+
+    #[test]
+    fn g1_msm_rejects_invalid_point() {
+        let env = Env::default();
+        let bad = G1Affine {
+            x: u256::from(1u8),
+            y: u256::from(3u8),
+        };
+        let points = [bad];
+        let scalars = [Fr::safe_from(u256::from(1u8)).unwrap()];
+        assert_eq!(
+            g1_msm_host_or_software(&env, &points, &scalars),
+            Err(ZkError::InvalidInput)
+        );
     }
 }
