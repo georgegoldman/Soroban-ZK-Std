@@ -21,6 +21,9 @@ export function useKeyboardNavigation({
     if (!isOpen) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.tagName === 'INPUT' || target?.tagName === 'TEXTAREA') return;
+
       switch (e.key) {
         case 'Escape':
           if (onEscape) onEscape();
