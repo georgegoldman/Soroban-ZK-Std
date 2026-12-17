@@ -457,6 +457,29 @@ mod tests {
     }
 
     #[test]
+    fn vk_round_trips_for_supported_ic_lengths() {
+        let e = env();
+        for ic_len in [0usize, 1, 2, 8, 32] {
+            let vk = vk_with_ic(ic_len);
+            let bytes = vk_to_bytes(&e, &vk.as_vk());
+            let expected_len = VK_HEADER_BYTES + ic_len * G1_BYTES;
+            assert_eq!(bytes.len() as usize, expected_len);
+
+            if ic_len == 0 {
+                // A Groth16 VK must include at least ic[0] (the constant term),
+                // so a zero-IC encoding is well-formed in layout but invalid.
+                assert_eq!(
+                    vk_from_bytes(&e, &bytes),
+                    Err(ZkError::DeserializationError)
+                );
+            } else {
+                let decoded = vk_from_bytes(&e, &bytes).unwrap();
+                assert_eq!(decoded, vk);
+            }
+        }
+    }
+
+    #[test]
     fn vk_from_bytes_rejects_truncated() {
         let e = env();
         let owned_vk = test_vk(&e);
