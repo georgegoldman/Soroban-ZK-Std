@@ -283,8 +283,8 @@ it as a regression test rather than relying on `proptest`'s seed file alone:
 ~~~
 #[test]
 fn regression_fq2_mul_overflow_case() {
-    // Discovered by proptest 2026-XX-XX, shrunk from a 10000-case run.
-    // See issue #XXX for context.
+    // Minimal counterexample shrunk by proptest from a 10,000-case run.
+    // Link the relevant GitHub issue or PR and summarize the root cause here.
     let a = Fq2::new(Fq::from_hex("..."), Fq::from_hex("..."));
     let b = Fq2::new(Fq::from_hex("..."), Fq::from_hex("..."));
     let result = fq2_mul(a, b);
@@ -299,19 +299,88 @@ seed used by `proptest` changes between CI runs.
 
 # 6. Running the Full Suite Before a PR
 
-Before opening a PR, run the complete sequence used by CI:
+Before opening a PR, run the local CI mirror and verification checks below.
+All of these must pass with zero failures and zero warnings before the PR
+checklist can be checked off.
+
+## 6.1 Local Rust CI Mirror (`make ci-rust`)
+
+Run `make ci-rust` to reproduce the Rust GitHub Actions pipeline locally
+without requiring Node.js or `pnpm`:
 
 ~~~
-make clippy
-make fmt
-cargo test --workspace
+make ci-rust
+~~~
+
+This runs the following checks in sequence:
+
+* `make security-check` — scans the repository for hidden payloads and dropper files
+* `cargo fmt --all -- --check` — verifies Rust formatting without modifying files
+* `cargo clippy --all-targets --all-features -- -D warnings` — enforces strict lints
+* `cargo test --release` — executes the workspace test suite in release mode
+* `make wasm-size-check` — builds `verifier-sample` for `wasm32v1-none` and enforces the `< 64 KB` Soroban contract size limit
+
+For arithmetic changes, also run the high-case-count property and differential suites:
+
+~~~
 PROPTEST_CASES=10000 cargo test --package zk-core --lib proptest
 cargo test --package zk-core --lib differential --features differential-testing
-make build-wasm
 ~~~
 
-All of these must pass with zero failures and zero warnings before the
-PR checklist can be honestly checked off.
+## 6.2 Security and Malware Scan (`make security-check`)
+
+CI runs a pre-build security gate before any compilation step. You can run
+the same scan locally at any time:
+
+~~~
+make security-check
+~~~
+
+This invokes `python3 scripts/check-malware.py` to detect hidden payloads,
+obfuscated scripts, or unexpected dropper files in the working tree.
+
+## 6.3 Undefined Behavior Checking with Miri
+
+[Miri](https://github.com/rust-lang/miri) interprets Rust MIR to detect
+undefined behavior such as out-of-bounds memory accesses, use-after-free,
+invalid alignment, and uninitialized reads.
+
+Install the nightly toolchain and Miri component once:
+
+~~~
+rustup toolchain install nightly --component miri
+~~~
+
+Then run Miri against the `soroban-zk-core` library tests:
+
+~~~
+cargo +nightly miri test -p soroban-zk-core --lib
+~~~
+
+## 6.4 Formal Verification with Kani
+
+[Kani](https://model-checking.github.io/kani/) is a bit-precise model
+checker for Rust used in `.github/workflows/kani.yml` to verify safety
+properties and proof harnesses in `soroban-zk-core`.
+
+Install and set up Kani once:
+
+~~~
+cargo install --locked kani-verifier
+cargo kani setup
+~~~
+
+Then run the Kani proof harnesses locally:
+
+~~~
+cargo kani --package soroban-zk-core
+~~~
+
+To run a specific harness during development:
+
+~~~
+cargo kani --package soroban-zk-core --harness <harness_name>
+~~~
 
 ---
 
@@ -354,6 +423,10 @@ layers before merge:
 | `proptest` | Verifies algebraic invariants across randomized inputs | `cargo test --lib proptest` |
 | Differential testing | Verifies outputs match an independent reference implementation | `cargo test --lib differential --features differential-testing` |
 | Regression corpus | Locks in previously discovered failing cases | Part of the standard `cargo test` run |
+| Local Rust CI mirror | Runs security scan, formatting, Clippy, release tests, and WASM size check | `make ci-rust` |
+| Security scan | Checks the repository for hidden payloads and dropper files | `make security-check` |
+| Miri | Detects undefined behavior in `soroban-zk-core` | `cargo +nightly miri test -p soroban-zk-core --lib` |
+| Kani | Runs bit-precise formal verification proofs | `cargo kani --package soroban-zk-core` |
 
 Property tests catch internal inconsistency. Differential tests catch
 correctness relative to an external source of truth. Neither is a
