@@ -14,54 +14,384 @@
 //! `zeta` and `zeta*omega`, plus their evaluations as raw `u256` scalars
 //! (matching `halo2`, `polynomial`, and `poseidon2` conventions; validate at
 //! the boundary with `Bn254::is_valid_scalar` / `Fr::safe_from`).
+//!
+//! # Verification Pipeline
+//!
+//! The PLONK verification follows this sequence (each step corresponds to a
+//! function or trait in this module):
+//!
+//! ```text
+//! ┌─────────────────────────────────────────────────────────────────────────┐
+//! │ 1. DESERIALIZE & VALIDATE                                               │
+//! │    PlonkProof (this struct) ──► all G1Affine points on-curve?           │
+//! │    all u256 scalars < FR_MODULUS?                                       │
+//! └─────────────────────────────────────────────────────────────────────────┘
+//!                                    │
+//!                                    ▼
+//! ┌─────────────────────────────────────────────────────────────────────────┐
+//! │ 2. RECONSTRUCT CHALLENGES (Fiat–Shamir)                                 │
+//! │    PlonkChallenges { alpha, beta, gamma, zeta } ← transcript            │
+//! └─────────────────────────────────────────────────────────────────────────┘
+//!                                    │
+//!                                    ▼
+//! ┌─────────────────────────────────────────────────────────────────────────┐
+//! │ 3. LINEARIZATION POLYNOMIAL EVALUATION                                  │
+//! │    evaluate_linearization()  ──►  L(zeta)                               │
+//! │    - Computes r_gate from wire + selector evaluations                   │
+//! │    - Computes r_perm from permutation argument (B0, B1)                 │
+//! │    - Computes L1 = (zeta^n - 1) / (n*(zeta - 1))                        │
+//! │    - Returns L(zeta) = r_gate + α*r_perm + α²*L1*z(zeta)                │
+//! └─────────────────────────────────────────────────────────────────────────┘
+//!                                    │
+//!                                    ▼
+//! ┌─────────────────────────────────────────────────────────────────────────┐
+//! │ 4. BATCHED KZG OPENING PROOF VERIFICATION                               │
+//! │    kzg_eval_proof_points() ──► (lhs, rhs) G1 points                     │
+//! │    - Builds batched commitment F = Σ v^i · C_i                          │
+//! │    - Builds batched evaluation E = Σ v^i · f_i(zeta) + u·f_last(zeta·ω) │
+//! │    - LHS = W_ζ + u·W_{ζω}                                               │
+//! │    - RHS = ζ·W_ζ + u·ζ·ω·W_{ζω} + F - [E]_1                             │
+//! └─────────────────────────────────────────────────────────────────────────┘
+//!                                    │
+//!                                    ▼
+//! ┌─────────────────────────────────────────────────────────────────────────┐
+//! │ 5. FINAL PAIRING CHECK (Soroban host function)                          │
+//! │    pairing_check(env, &[(lhs, srs_g2), (neg(rhs), g2_gen)])            │
+//! │    Verifies: e(lhs, [τ]_2) · e(-rhs, G_2) = 1                          │
+//! └─────────────────────────────────────────────────────────────────────────┘
+//!
+//! # Multi-Proof Batch Verification (Optional Optimization)
+//!
+//! For verifying `M` proofs at once, use `plonk_batch_verify_points()` which
+//! folds `M` independent `(lhs_j, rhs_j)` pairs into a single two-pair check
+//! using a random linear combination `ρ_j = seed^(2^j)`. This reduces the
+//! pairing count from `2M` to `2`.
+//!
+//! # Implementing `PlonkConfig` for a New Curve
+//!
+//! To instantiate PLONK over a curve other than BN254, implement the following
+//! traits for your curve type (e.g., `Bls12_381`):
+//!
+//! 1. **`PlonkField`** — provides the scalar field arithmetic:
+//!    ```rust
+//!    impl PlonkField for MyCurve {
+//!        const MODULUS: u256 = MyCurve::FR_MODULUS; // scalar field prime r
+//!        fn add(a: u256, b: u256) -> u256 { MyCurve::add(a, b) }
+//!        fn mul(a: u256, b: u256) -> u256 { MyCurve::mul(a, b) }
+//!    }
+//!    ```
+//!    Requirements:
+//!    - `MODULUS` must be the prime order `r` of the scalar field `Fr`.
+//!    - `add`/`mul` must perform modular arithmetic modulo `MODULUS`.
+//!    - All inputs/outputs are raw `u256` in `[0, r)`.
+//!    - Operations must be constant-time with respect to secret inputs.
+//!
+//! 2. **`PlonkConfig`** — provides circuit parameter constants:
+//!    ```rust
+//!    impl PlonkConfig for MyCurve {}
+//!    ```
+//!    The defaults are:
+//!    - `NUM_WIRES = 3` (wires `a`, `b`, `c` for the standard PLONK gate)
+//!    - `NUM_SELECTORS = 5` (selectors `q_L`, `q_R`, `q_O`, `q_M`, `q_C`)
+//!    Override these if your circuit uses a different gate arity or selector set.
+//!
+//! 3. **Curve-specific types** — Your curve must provide:
+//!    - `G1Affine`, `G1Projective` — affine and projective G1 point types
+//!    - `FR_MODULUS: u256` — the scalar field prime
+//!    - `g1_scalar_mul(proj: G1Projective, scalar: u256) -> G1Projective`
+//!    - `add(a: u256, b: u256) -> u256`, `mul(a: u256, b: u256) -> u256`
+//!    - `sub(a: u256, b: u256) -> u256`, `invert(a: u256) -> u256`
+//!    - `pow(base: u256, exp: u256) -> u256`
+//!    - `sub_fq(a: u256, b: u256) -> u256` (for base field negation)
+//!
+//! 4. **Validation** — At the API boundary (e.g., in `soroban-zk-std`),
+//!    validate all deserialized scalars with `is_valid_scalar` (checks `< MODULUS`)
+//!    and all curve points with `is_on_curve` / `is_in_correct_subgroup`.
+//!
+//! # Security Notes
+//!
+//! - All `u256` scalar fields in `PlonkProof` **must** be validated to be in
+//!   `[0, FR_MODULUS)` before use. The `kzg_eval_proof_points` function
+//!   performs this check for the KZG opening inputs.
+//! - The Fiat–Shamir challenges (`alpha`, `beta`, `gamma`, `zeta`, `v`, `u`)
+//!   must be derived from a transcript that includes all prior prover messages.
+//!   A fixed or prover-controlled seed breaks soundness.
+//! - For batch verification, `batch_seed` must be unpredictable and not
+//!   controlled by the prover (e.g., derived from a VRF or block hash).
 
 use ethnum::u256;
 
 use crate::{Bn254, G1Affine, G1Projective, ZkError};
 
-/// A PLONK proof over BN254.
+/// A PLONK proof over BN254 (or any curve implementing `PlonkConfig`).
 ///
-/// Commitments are `G1Affine` points; evaluations are raw `u256` scalars in
-/// `[0, r)` where `r = Bn254::FR_MODULUS`.
+/// This struct contains all commitments, opening proofs, and evaluations needed
+/// to verify a PLONK proof. The layout matches the standard PLONK protocol with
+//! the 3-wire arithmetic gate (`a, b, c`), permutation argument, and quotient
+//! polynomial split into three parts due to SRS degree bounds.
+//!
+//! ## Encoding
+//!
+//! - **Commitments & Opening Proofs**: `G1Affine` points in the G1 subgroup of
+//!   the curve. Each point is encoded as affine coordinates `(x, y)` where both
+//!   coordinates are base field elements (`Fq`). The point at infinity is
+//!   represented as `(0, 0)`. All points **must** be validated to be on the
+//!   curve and in the correct prime-order subgroup before use.
+//!
+//! - **Evaluations**: Raw `u256` scalars representing elements of the scalar
+//!   field `Fr` (modulo `FR_MODULUS`). Each **must** be in the range
+//!   `[0, FR_MODULUS)`. Use `Bn254::is_valid_scalar` (or the equivalent for
+//!   other curves) to validate at the deserialization boundary.
+//!
+//! ## Field Meanings
+//!
+//! | Field | Polynomial | Degree Bound | Purpose |
+//! |-------|------------|--------------|---------|
+//! | `wire_commitments[0]` | `a(X)` | `n-1` | Left wire polynomial commitment |
+//! | `wire_commitments[1]` | `b(X)` | `n-1` | Right wire polynomial commitment |
+//! | `wire_commitments[2]` | `c(X)` | `n-1` | Output wire polynomial commitment |
+//! | `z_commitment` | `z(X)` | `n` | Permutation accumulator (grand product) |
+//! | `quotient_commitments[0]` | `t_lo(X)` | `n-1` | Quotient polynomial low part (deg < n) |
+//! | `quotient_commitments[1]` | `t_mid(X)` | `n-1` | Quotient polynomial mid part (deg < 2n) |
+//! | `quotient_commitments[2]` | `t_hi(X)` | `n-1` | Quotient polynomial high part (deg < 3n) |
+//! | `w_zeta` | `W_ζ(X)` | `n-1` | Batched KZG opening proof at `ζ` |
+//! | `w_zeta_omega` | `W_{ζω}(X)` | `n-1` | Batched KZG opening proof at `ζ·ω` |
+//! | `wire_evaluations[0]` | `a(ζ)` | — | Left wire evaluation at challenge `ζ` |
+//! | `wire_evaluations[1]` | `b(ζ)` | — | Right wire evaluation at challenge `ζ` |
+//! | `wire_evaluations[2]` | `c(ζ)` | — | Output wire evaluation at challenge `ζ` |
+//! | `sigma_evaluations[0]` | `σ₁(ζ)` | — | Permutation `σ₁` evaluation at `ζ` |
+//! | `sigma_evaluations[1]` | `σ₂(ζ)` | — | Permutation `σ₂` evaluation at `ζ` |
+//! | `z_omega_evaluation` | `z(ζ·ω)` | — | Permutation accumulator at shifted point |
+//! | `quotient_evaluation` | `t(ζ)` | — | Combined quotient polynomial at `ζ` |
+//! | `linearization_evaluation` | `L(ζ)` | — | Linearization polynomial at `ζ` (should equal `t(ζ)`) |
+//!
+//! The quotient polynomial is split as `t(X) = t_lo(X) + X^n·t_mid(X) + X^{2n}·t_hi(X)`
+//! to fit within the SRS maximum degree. The verifier reconstructs `t(ζ)` from the
+//! three commitments and the evaluations (handled inside `kzg_eval_proof_points`).
+//!
+//! The linearization evaluation `L(ζ)` is recomputed by the verifier via
+//! [`evaluate_linearization`] and must match `quotient_evaluation` for a valid proof.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PlonkProof {
     /// Commitments to the 3 wire polynomials `a, b, c`.
+    ///
+    /// `wire_commitments[0] = [a(X)]_1`, `wire_commitments[1] = [b(X)]_1`,
+    /// `wire_commitments[2] = [c(X)]_1`.
+    ///
+    /// Each is a KZG commitment to a polynomial of degree `< n` (where `n` is the
+    /// domain size). Validated on-curve and in-subgroup at the API boundary.
     pub wire_commitments: [G1Affine; 3],
+
     /// Commitment to the permutation accumulator polynomial `z(X)`.
+    ///
+    /// `z_commitment = [z(X)]_1` where `z(X)` is the grand product polynomial
+    /// enforcing the copy constraints (permutation argument). Degree `< n`.
+    /// Validated on-curve and in-subgroup at the API boundary.
     pub z_commitment: G1Affine,
+
     /// Split quotient commitments `t_lo, t_mid, t_hi`.
+    ///
+    /// The quotient polynomial `t(X)` has degree up to `3n - 3` and is split as:
+    /// `t(X) = t_lo(X) + X^n·t_mid(X) + X^{2n}·t_hi(X)`.
+    ///
+    /// - `quotient_commitments[0] = [t_lo(X)]_1` (degree `< n`)
+    /// - `quotient_commitments[1] = [t_mid(X)]_1` (degree `< n`)
+    /// - `quotient_commitments[2] = [t_hi(X)]_1` (degree `< n`)
+    ///
+    /// All three are validated on-curve and in-subgroup at the API boundary.
     pub quotient_commitments: [G1Affine; 3],
+
     /// Opening proof at the challenge point `zeta`.
+    ///
+    /// `w_zeta = W_ζ(X)` is the batched KZG opening proof for all polynomials
+    /// opened at `ζ` (wires, permutation `z`, quotient parts, and optionally
+    /// selectors). It proves that the batched commitment `F` evaluates to the
+    /// batched evaluation `E` at `ζ`.
+    ///
+    /// Validated on-curve and in-subgroup at the API boundary.
     pub w_zeta: G1Affine,
-    /// Opening proof at the shifted point `zeta*omega`.
+
+    /// Opening proof at the shifted point `zeta * omega`.
+    ///
+    /// `w_zeta_omega = W_{ζω}(X)` is the KZG opening proof for the single
+    /// polynomial `z(X)` (permutation accumulator) opened at the shifted point
+    /// `ζ·ω`, where `ω` is the primitive `n`-th root of unity.
+    ///
+    /// This shifted opening is required for the permutation argument check.
+    /// Validated on-curve and in-subgroup at the API boundary.
     pub w_zeta_omega: G1Affine,
-    /// Wire evaluations `a(zeta), b(zeta), c(zeta)`.
+
+    /// Wire evaluations `a(ζ), b(ζ), c(ζ)`.
+    ///
+    /// The evaluations of the three wire polynomials at the verifier's challenge
+    /// point `ζ`. Each is a scalar in `[0, FR_MODULUS)`. These are the "bar"
+    /// values used in the linearization polynomial computation.
+    ///
+    /// Must be validated `< FR_MODULUS` at the API boundary.
     pub wire_evaluations: [u256; 3],
-    /// Permutation evaluations `sigma_1(zeta), sigma_2(zeta)`.
+
+    /// Permutation evaluations `σ₁(ζ), σ₂(ζ)`.
+    ///
+    /// The evaluations of the first two permutation polynomials at `ζ`. The
+    /// third permutation polynomial `σ₃(ζ)` is not sent by the prover; it is
+    /// reconstructed by the verifier from the selector commitments (or provided
+    /// via `CommitEvaluations::s_sigma3_zeta`).
+    ///
+    /// Each is a scalar in `[0, FR_MODULUS)`. Must be validated at the boundary.
     pub sigma_evaluations: [u256; 2],
-    /// Permutation evaluation `z(zeta*omega)`.
+
+    /// Permutation evaluation `z(ζ·ω)`.
+    ///
+    /// The evaluation of the permutation accumulator polynomial at the shifted
+    /// point `ζ·ω`. This is used in the permutation argument check (the `B1`
+    /// term in the linearization polynomial).
+    ///
+    /// Scalar in `[0, FR_MODULUS)`. Must be validated at the boundary.
     pub z_omega_evaluation: u256,
-    /// Quotient evaluation `t(zeta)`.
+
+    /// Quotient evaluation `t(ζ)`.
+    ///
+    /// The evaluation of the combined quotient polynomial at `ζ`. The verifier
+    /// recomputes this from the split quotient commitments and compares it
+    /// against the linearization evaluation `L(ζ)` for the final check.
+    ///
+    /// Scalar in `[0, FR_MODULUS)`. Must be validated at the boundary.
     pub quotient_evaluation: u256,
-    /// Linearization evaluation `L(zeta)`.
+
+    /// Linearization evaluation `L(ζ)`.
+    ///
+    /// The evaluation of the linearization polynomial at `ζ`, as sent by the
+    /// prover. The verifier recomputes `L(ζ)` independently via
+    /// [`evaluate_linearization`] and checks equality:
+    ///
+    /// `linearization_evaluation == quotient_evaluation`
+    ///
+    /// This is the core soundness check: if the linearization (built from gate
+    /// and permutation constraints) matches the quotient polynomial committed
+    /// by the prover, the proof is valid.
+    ///
+    /// Scalar in `[0, FR_MODULUS)`. Must be validated at the boundary.
     pub linearization_evaluation: u256,
 }
 
 /// Scalar field interface for a PLONK instantiation.
+///
+/// This trait abstracts the scalar field (`Fr`) arithmetic required by the
+/// PLONK verification logic. Implement it for your curve's scalar field to
+/// enable PLONK over that curve.
+///
+/// All operations work on raw `u256` values representing field elements in the
+/// canonical range `[0, MODULUS)`. Implementations must ensure constant-time
+/// execution with respect to secret inputs.
+///
+/// # Required Associated Constants and Methods
+///
+/// | Item | Purpose |
+/// |------|---------|
+/// | `MODULUS` | The prime modulus `r` of the scalar field `Fr`. |
+/// | `add(a, b)` | Returns `(a + b) mod MODULUS`. |
+/// | `mul(a, b)` | Returns `(a * b) mod MODULUS`. |
+///
+/// # Additional Operations (via curve type)
+///
+/// The following are typically provided by the curve type (e.g., `Bn254`) and
+/// used internally by the verification functions:
+///
+/// | Operation | Purpose |
+/// |-----------|---------|
+/// | `sub(a, b)` | Modular subtraction |
+/// | `invert(a)` | Modular inverse (for non-zero `a`) |
+/// | `pow(base, exp)` | Modular exponentiation |
+/// | `is_valid_scalar(x)` | Checks `x < MODULUS` |
+///
+/// # Example: Implementing for BN254
+///
+/// ```rust
+/// impl PlonkField for Bn254 {
+///     const MODULUS: u256 = Self::FR_MODULUS;
+///     #[inline(always)]
+///     fn add(a: u256, b: u256) -> u256 { Self::add(a, b) }
+///     #[inline(always)]
+///     fn mul(a: u256, b: u256) -> u256 { Self::mul(a, b) }
+/// }
+/// ```
 pub trait PlonkField {
-    /// Scalar field modulus.
+    /// The prime modulus `r` of the scalar field `Fr`.
+    ///
+    /// All scalar values in `PlonkProof`, `PlonkChallenges`, and related
+    /// structures must be in the range `[0, MODULUS)`.
     const MODULUS: u256;
-    /// Field addition `(a + b) mod MODULUS`.
+
+    /// Field addition: `(a + b) mod MODULUS`.
+    ///
+    /// Must be constant-time with respect to `a` and `b`.
     fn add(a: u256, b: u256) -> u256;
-    /// Field multiplication `(a * b) mod MODULUS`.
+
+    /// Field multiplication: `(a * b) mod MODULUS`.
+    ///
+    /// Must be constant-time with respect to `a` and `b`.
     fn mul(a: u256, b: u256) -> u256;
 }
 
 /// Circuit parameter configuration for a PLONK instantiation.
+///
+/// This trait defines the structural parameters of the PLONK circuit (number of
+/// wires and selectors). It extends `PlonkField` to also provide the scalar
+/// field arithmetic.
+///
+/// # Default Configuration
+///
+/// The defaults match the standard PLONK arithmetic gate:
+/// ```text
+/// q_L·a + q_R·b + q_O·c + q_M·a·b + q_C = 0
+/// ```
+/// - `NUM_WIRES = 3` (wires `a`, `b`, `c`)
+/// - `NUM_SELECTORS = 5` (selectors `q_L`, `q_R`, `q_O`, `q_M`, `q_C`)
+///
+/// # Customizing for a New Curve or Gate
+///
+/// To use PLONK with a different curve (e.g., BLS12-381) or a custom gate
+/// with different arity, implement `PlonkConfig` for your curve type:
+///
+/// ```rust
+/// impl PlonkField for MyCurve {
+///     const MODULUS: u256 = MyCurve::FR_MODULUS;
+///     fn add(a: u256, b: u256) -> u256 { MyCurve::add(a, b) }
+///     fn mul(a: u256, b: u256) -> u256 { MyCurve::mul(a, b) }
+/// }
+///
+/// impl PlonkConfig for MyCurve {
+///     // Override only if your gate differs from the standard 3-wire, 5-selector gate
+///     // const NUM_WIRES: usize = 4;
+///     // const NUM_SELECTORS: usize = 7;
+/// }
+/// ```
+///
+/// # Requirements for New Curves
+///
+/// Your curve type must also provide (typically via associated constants and
+/// free functions):
+/// - `G1Affine`, `G1Projective` — G1 point types
+/// - `FR_MODULUS: u256` — scalar field prime (same as `PlonkField::MODULUS`)
+/// - `g1_scalar_mul(proj: G1Projective, scalar: u256) -> G1Projective`
+/// - `add(a: u256, b: u256) -> u256`, `mul(a: u256, b: u256) -> u256`
+/// - `sub(a: u256, b: u256) -> u256`, `invert(a: u256) -> u256`
+/// - `pow(base: u256, exp: u256) -> u256`
+/// - `sub_fq(a: u256, b: u256) -> u256` (base field subtraction for point negation)
+///
+/// See the module-level documentation for a complete verification pipeline
+/// overview and the `PlonkField` trait for field arithmetic requirements.
 pub trait PlonkConfig: PlonkField {
-    /// Number of wire polynomials (spec gate uses `a, b, c`).
+    /// Number of wire polynomials in the circuit.
+    ///
+    /// The standard PLONK gate uses 3 wires (`a`, `b`, `c`). Override if your
+    /// custom gate uses a different number of wires.
     const NUM_WIRES: usize = 3;
-    /// Number of selector polynomials (`q_L, q_R, q_O, q_M, q_C`).
+
+    /// Number of selector polynomials in the circuit.
+    ///
+    /// The standard PLONK gate uses 5 selectors (`q_L`, `q_R`, `q_O`, `q_M`, `q_C`).
+    /// Override if your custom gate uses a different number of selectors.
     const NUM_SELECTORS: usize = 5;
 }
 
@@ -80,9 +410,32 @@ impl PlonkField for Bn254 {
 impl PlonkConfig for Bn254 {}
 
 /// Evaluates the PLONK 3-wire arithmetic gate constraint.
-/// The constraint is defined as:
-/// q_L * a + q_R * b + q_O * c + q_M * (a * b) + q_C = 0
-/// This function securely computes the evaluation over the BN254 scalar field (Fr).
+///
+/// Computes the gate polynomial evaluation:
+/// ```text
+/// r_gate = q_L·a + q_R·b + q_O·c + q_M·(a·b) + q_C
+/// ```
+///
+/// This is the base constraint that must equal zero for every row in the
+/// execution trace. In the linearization polynomial, this term becomes
+/// `r_gate(ζ)` using the selector and wire evaluations at the challenge point `ζ`.
+///
+/// # Arguments
+///
+/// All arguments are scalars in `[0, FR_MODULUS)`:
+/// - `q_l, q_r, q_o, q_m, q_c` — selector polynomial evaluations at `ζ`
+/// - `a, b, c` — wire polynomial evaluations at `ζ` (left, right, output)
+///
+/// # Returns
+///
+/// The gate evaluation `r_gate` as a scalar in `[0, FR_MODULUS)`. For a valid
+/// witness, this should be `0` at every row of the trace; at `ζ` it contributes
+/// to the linearization polynomial.
+///
+/// # Constant Time
+///
+/// This function uses only `Bn254::add` and `Bn254::mul` which are constant-time
+/// with respect to secret inputs.
 #[allow(clippy::too_many_arguments)]
 pub fn evaluate_arithmetic_gate(
     q_l: u256,
@@ -116,51 +469,167 @@ pub fn evaluate_arithmetic_gate(
 }
 
 /// Fiat-Shamir challenges for the linearization round.
+///
+/// These challenges are derived from the transcript hash (Fiat–Shamir heuristic)
+/// after the prover sends the polynomial commitments. They must be generated
+/// by the verifier and **never** controlled by the prover.
+///
+/// | Challenge | Purpose |
+/// |-----------|---------|
+/// | `alpha` | Combines the gate constraint, permutation argument, and boundary quotient into a single linearization polynomial. Higher powers (`α`, `α²`) separate the terms. |
+/// | `beta` | Used in the permutation argument to combine wire values with their permuted positions: `(a + β·ζ + γ)`, etc. |
+/// | `gamma` | Random shift in the permutation argument to prevent malicious prover from exploiting structure. |
+/// | `zeta` | The main evaluation point for the linearization polynomial and KZG openings. |
+///
+/// All challenges are scalars in `[0, FR_MODULUS)`. The verifier **must** validate
+/// this range after deriving them from the transcript.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PlonkChallenges {
+    /// Combines gate + permutation + boundary terms in linearization (`α`, `α²`).
     pub alpha: u256,
+    /// Permutation argument challenge for wire/permutation mixing.
     pub beta: u256,
+    /// Permutation argument random shift.
     pub gamma: u256,
+    /// Main evaluation point for linearization and KZG openings.
     pub zeta: u256,
 }
 
 /// Selector polynomial evaluations at `zeta`.
+///
+/// The selector polynomials (`q_L`, `q_R`, `q_O`, `q_M`, `q_C`) encode the
+/// circuit structure. They are typically committed in the SRS/preprocessing
+/// phase and their evaluations at `ζ` are provided to the verifier (either
+/// directly or derived from commitments).
+///
+/// These correspond to the standard PLONK arithmetic gate:
+/// `q_L·a + q_R·b + q_O·c + q_M·a·b + q_C = 0`
+///
+/// | Selector | Role |
+/// |----------|------|
+/// | `q_l` | Coefficient for left wire `a` |
+/// | `q_r` | Coefficient for right wire `b` |
+/// | `q_o` | Coefficient for output wire `c` |
+/// | `q_m` | Coefficient for multiplication gate `a·b` |
+/// | `q_c` | Constant selector (public inputs, constants) |
+///
+/// All evaluations are scalars in `[0, FR_MODULUS)`. Must be validated at the boundary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SelectorEvaluations {
+    /// `q_L(ζ)` — left wire selector.
     pub q_l: u256,
+    /// `q_R(ζ)` — right wire selector.
     pub q_r: u256,
+    /// `q_O(ζ)` — output wire selector.
     pub q_o: u256,
+    /// `q_M(ζ)` — multiplication gate selector.
     pub q_m: u256,
+    /// `q_C(ζ)` — constant selector (public inputs, constants).
     pub q_c: u256,
 }
 
 /// Committed polynomial evaluations at `zeta` not stored in [`PlonkProof`].
+///
+/// These evaluations are for polynomials that are committed (typically in the
+/// SRS/preprocessing phase) but whose evaluations at `ζ` are not included in
+/// the `PlonkProof` struct itself. The verifier must obtain them separately
+/// (from the transcript, from selector commitments, or by recomputing).
+///
+/// Used as input to [`evaluate_linearization`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CommitEvaluations {
+    /// `z(ζ)` — evaluation of the permutation accumulator polynomial at `ζ`.
+    ///
+    /// This is the "grand product" polynomial evaluation at the main challenge
+    /// point. Used in the permutation argument term `r_perm = B0·z(ζ) - B1·σ₃(ζ)`.
     pub z_zeta: u256,
+
+    /// `σ₃(ζ)` — evaluation of the third permutation polynomial at `ζ`.
+    ///
+    /// The prover only sends `σ₁(ζ)` and `σ₂(ζ)` in `PlonkProof::sigma_evaluations`.
+    /// The third permutation polynomial `σ₃` is typically a selector polynomial
+    /// (or derived from selectors), so its evaluation is provided here.
     pub s_sigma3_zeta: u256,
 }
 
 /// Domain parameters for the linearization round.
+///
+/// Parameters defining the evaluation domain `H = {1, ω, ω², ..., ωⁿ⁻¹}`
+/// where `ω` is a primitive `n`-th root of unity in `Fr`.
+///
+/// Used in [`evaluate_linearization`] to compute the vanishing polynomial
+/// evaluation `L1 = (ζⁿ - 1) / (n·(ζ - 1))`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DomainParams {
+    /// Domain size `n` (must be a power of 2). The evaluation domain `H`
+    /// has order `n`, and all circuit polynomials have degree `< n`.
+    ///
+    /// Must be non-zero. `n = 0` returns `Err(ZkError::InvalidInput)`.
     pub n: usize,
+
+    /// `k1 = ω¹` — the first domain generator offset for permutation.
+    ///
+    /// In standard PLONK, `k1 = ω` (the primitive root itself). Used in the
+    /// permutation argument: `σ₁` maps to `ω·X`, so the term is `β·k1·ζ`.
     pub k1: u256,
+
+    /// `k2 = ω²` — the second domain generator offset for permutation.
+    ///
+    /// In standard PLONK, `k2 = ω²`. Used in the permutation argument:
+    /// `σ₂` maps to `ω²·X`, so the term is `β·k2·ζ`.
     pub k2: u256,
 }
 
-/// Evaluates the PLONK linearization polynomial at `zeta`.
+/// Evaluates the PLONK linearization polynomial at `ζ`.
 ///
-/// Implements `plonk_lin.mdx` §9 using only field arithmetic:
-/// `r_gate = a*q_l + b*q_r + c*q_o + a*b*q_m + q_c`,
-/// `B0/B1` permutation scalars, `r_perm = B0*z - B1*s3`,
-/// `L1 = (zeta^n - 1) / (n*(zeta - 1))`,
-/// `r = r_gate + alpha*r_perm + alpha^2*L1*z`.
+/// This is the core of the PLONK verification: it recomputes `L(ζ)` from the
+/// proof's wire/permutation evaluations and the verifier's challenges, then
+/// compares it against `PlonkProof::quotient_evaluation` (which should equal
+/// `L(ζ)` for a valid proof).
 ///
-/// Wire bars come from `proof.wire_evaluations`, `s1/s2` from
-/// `proof.sigma_evaluations`, and `z_omega` from
-/// `proof.z_omega_evaluation`. Returns `Err` on `n == 0` or a
-/// zero `L1` denominator (e.g. `zeta == 1`); never panics.
+/// # Mathematical Formula
+///
+/// The linearization polynomial combines three terms:
+///
+/// ```text
+/// L(ζ) = r_gate(ζ) + α·r_perm(ζ) + α²·L1(ζ)·z(ζ)
+/// ```
+///
+/// Where:
+///
+/// - **Gate term** `r_gate(ζ)` = `a·q_L + b·q_R + c·q_O + a·b·q_M + q_C`
+///   (evaluates the arithmetic gate constraint at `ζ`)
+///
+/// - **Permutation term** `r_perm(ζ)` = `B0·z(ζ) - B1·σ₃(ζ)` where:
+///   - `B0 = (a + β·ζ + γ)(b + β·k1·ζ + γ)(c + β·k2·ζ + γ)`
+///   - `B1 = (a + β·σ₁ + γ)(b + β·σ₂ + γ)·β·z(ζ·ω)`
+///   (enforces the copy constraints via the grand product argument)
+///
+/// - **Boundary/vanishing term** `α²·L1(ζ)·z(ζ)` where:
+///   - `L1(ζ) = (ζⁿ - 1) / (n·(ζ - 1))`
+///   - `n` = domain size, `ω` = primitive `n`-th root of unity
+///   (ensures `z(X)` vanishes on the domain `H = {1, ω, ..., ωⁿ⁻¹}`)
+///
+/// # Inputs
+///
+/// - `proof`: Contains wire evaluations `a,b,c(ζ)`, permutation evaluations `σ₁,σ₂(ζ)`,
+///   `z(ζ·ω)`, and the claimed `quotient_evaluation` and `linearization_evaluation`.
+/// - `challenges`: Fiat–Shamir challenges `α, β, γ, ζ`.
+/// - `selectors`: Selector evaluations `q_L,q_R,q_O,q_M,q_C(ζ)`.
+/// - `commits`: `z(ζ)` and `σ₃(ζ)` (not in `PlonkProof`).
+/// - `domain`: Domain size `n` and permutation offsets `k1=ω`, `k2=ω²`.
+///
+/// # Returns
+///
+/// The computed `L(ζ)` as a scalar in `[0, FR_MODULUS)`. The caller must check:
+/// `result == proof.linearization_evaluation == proof.quotient_evaluation`
+///
+/// # Errors
+///
+/// - `ZkError::InvalidInput` if `domain.n == 0`.
+/// - `ZkError::InvalidFieldElement` if `ζ == 1` (makes `L1` denominator zero).
+///
+/// Never panics; all errors are returned as `Result`.
 pub fn evaluate_linearization(
     proof: &PlonkProof,
     challenges: &PlonkChallenges,
@@ -292,29 +761,126 @@ pub fn evaluate_linearization(
 /// Input bundle for a batched KZG evaluation proof.
 ///
 /// Contains everything the verifier needs to check the PLONK opening proofs
-/// at `zeta` and `zeta * omega` without relying on external state.
+/// at `ζ` and `ζ·ω` without relying on external state.
+///
+/// This struct is passed to [`kzg_eval_proof_points`] which computes the
+/// `(lhs, rhs)` G1 points for the final pairing check:
+/// `e(lhs, [τ]_2) · e(-rhs, G_2) = 1`.
+///
+/// # Batched Opening Structure
+///
+/// The PLONK prover opens multiple polynomials at `ζ` and one polynomial at
+/// `ζ·ω`. To reduce proof size, these are batched using Fiat–Shamir challenges:
+///
+/// - **At `ζ`**: `k` polynomials `f_0, ..., f_{k-1}` with commitments `C_i` and
+///   evaluations `f_i(ζ)`. Batched with challenge `v`:
+///   - Batched commitment: `F = Σ vⁱ · C_i`
+///   - Batched evaluation: `E_ζ = Σ vⁱ · f_i(ζ)`
+/// - **At `ζ·ω`**: Single polynomial `f_last` (typically `z(X)`) with
+///   commitment `C_last` and evaluation `f_last(ζ·ω)`. Folded in with challenge `u`:
+///   - Combined evaluation: `E = E_ζ + u · f_last(ζ·ω)`
+///
+/// The opening proofs `W_ζ` and `W_{ζω}` prove the batched evaluations.
+///
+/// # Pairing Check Equation
+///
+/// The verifier checks:
+/// ```text
+/// e(W_ζ + u·W_{ζω}, [τ]_2) = e(ζ·W_ζ + u·ζ·ω·W_{ζω} + F - [E]_1, G_2)
+/// ```
+/// Which is rearranged to the two-pairing form used by `pairing_check`.
+///
+/// # Field Validation
+///
+/// All scalar fields (`v`, `u`, `zeta`, `omega`, and all evaluations) **must**
+/// be in `[0, FR_MODULUS)`. The function [`kzg_eval_proof_points`] validates
+/// this and returns `ZkError::InvalidFieldElement` if violated.
+///
+/// # Commitment Validation
+///
+/// All `G1Affine` points **must** be on the curve and in the correct prime-order
+/// subgroup. Validate at the API boundary before constructing this struct.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KzgEvalProofInputs<'a> {
-    /// Commitments to the polynomials opened at `zeta`.
-    /// `commitments[i]` is the commitment for opening `evaluations_at_zeta[i]`.
+    /// Commitments to the polynomials opened at `ζ`.
+    ///
+    /// `commitments[i]` is the KZG commitment `C_i = [f_i(X)]_1` for the
+    /// polynomial whose evaluation at `ζ` is `evaluations_at_zeta[i]`.
+    ///
+    /// Length must equal `evaluations_at_zeta.len()` and be non-empty.
+    /// All points validated on-curve and in-subgroup at the boundary.
     pub commitments: &'a [G1Affine],
-    /// Evaluations `f_i(zeta)` for each commitment in `commitments`.
+
+    /// Evaluations `f_i(ζ)` for each commitment in `commitments`.
+    ///
+    /// `evaluations_at_zeta[i]` = `f_i(ζ)` where `f_i` is the polynomial
+    /// committed by `commitments[i]`.
+    ///
+    /// Length must equal `commitments.len()`. All scalars in `[0, FR_MODULUS)`.
     pub evaluations_at_zeta: &'a [u256],
-    /// Commitment to the polynomial opened at `zeta * omega`.
+
+    /// Commitment to the polynomial opened at `ζ·ω`.
+    ///
+    /// Typically the permutation accumulator `z(X)` commitment (same as
+    /// `PlonkProof::z_commitment`). This is `C_last = [f_last(X)]_1`.
+    ///
+    /// Validated on-curve and in-subgroup at the boundary.
     pub commitment_at_zeta_omega: G1Affine,
-    /// Evaluation at `zeta * omega`: `f_last(zeta * omega)`.
+
+    /// Evaluation at `ζ·ω`: `f_last(ζ·ω)`.
+    ///
+    /// Typically `z(ζ·ω)` (same as `PlonkProof::z_omega_evaluation`).
+    ///
+    /// Scalar in `[0, FR_MODULUS)`.
     pub evaluation_at_zeta_omega: u256,
-    /// Batched opening proof at `zeta`: `W_zeta` in G1.
+
+    /// Batched opening proof at `ζ`: `W_ζ` in G1.
+    ///
+    /// The KZG opening proof for the batched polynomial `F_1(X)` at `ζ`.
+    /// This is `W_ζ = [(F_1(X) - E_ζ) / (X - ζ)]_1` (conceptually; computed
+    /// by the prover via the standard KZG opening protocol).
+    ///
+    /// Validated on-curve and in-subgroup at the boundary.
     pub w_zeta: G1Affine,
-    /// Batched opening proof at `zeta * omega`: `W_{zeta*omega}` in G1.
+
+    /// Batched opening proof at `ζ·ω`: `W_{ζω}` in G1.
+    ///
+    /// The KZG opening proof for `f_last(X)` at `ζ·ω`.
+    /// `W_{ζω} = [(f_last(X) - f_last(ζ·ω)) / (X - ζ·ω)]_1`.
+    ///
+    /// Validated on-curve and in-subgroup at the boundary.
     pub w_zeta_omega: G1Affine,
-    /// Fiat-Shamir challenge `v` for batching the `zeta`-side polynomials.
+
+    /// Fiat–Shamir challenge `v` for batching the `ζ`-side polynomials.
+    ///
+    /// Derived from the transcript after the prover sends the `ζ`-side
+    /// commitments. Used to compute `F = Σ vⁱ · C_i` and `E_ζ = Σ vⁱ · f_i(ζ)`.
+    ///
+    /// Scalar in `[0, FR_MODULUS)`.
     pub v: u256,
-    /// Fiat-Shamir challenge `u` for combining the two opening points.
+
+    /// Fiat–Shamir challenge `u` for combining the two opening points.
+    ///
+    /// Derived from the transcript after the prover sends `W_ζ`. Used to fold
+    /// the `ζ·ω` opening into the combined check: `E = E_ζ + u·f_last(ζ·ω)`.
+    ///
+    /// Scalar in `[0, FR_MODULUS)`.
     pub u: u256,
-    /// The evaluation domain challenge `zeta`.
+
+    /// The evaluation domain challenge `ζ`.
+    ///
+    /// The main challenge point for linearization and KZG openings. Derived
+    /// from the transcript after all polynomial commitments.
+    ///
+    /// Scalar in `[0, FR_MODULUS)`. Must not be `1` (would make `L1` denominator zero).
     pub zeta: u256,
-    /// Domain generator `omega` (primitive n-th root of unity in Fr).
+
+    /// Domain generator `ω` (primitive `n`-th root of unity in `Fr`).
+    ///
+    /// The generator of the evaluation domain `H = {1, ω, ω², ..., ωⁿ⁻¹}`.
+    /// Used to compute `ζ·ω` for the shifted opening.
+    ///
+    /// Scalar in `[0, FR_MODULUS)`.
     pub omega: u256,
 }
 
