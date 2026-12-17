@@ -2410,4 +2410,47 @@ mod tests {
         p1.ip_proof.r[IP_ROUNDS - 1] = G_VALUE;
         assert!(!verify_batch(&g, &[p0, p1, p2]));
     }
+
+    /// Swapping inner-product round commitments across rounds or swapping L/R
+    /// within a round must fail verification.
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn swapped_ipa_round_commitments_rejected() {
+        let g = gens();
+        let base = prove(&g, u256::from(1337u32), u256::from(42u8), &[160u8; 64]).unwrap();
+        assert!(verify(&g, &base));
+        assert!(verify_batch(&g, &[base]));
+
+        // Swap two rounds of (L, R).
+        let mut swapped_rounds = base;
+        swapped_rounds.ip_proof.l.swap(0, 1);
+        swapped_rounds.ip_proof.r.swap(0, 1);
+        assert_ne!(swapped_rounds, base);
+        assert!(
+            !verify(&g, &swapped_rounds),
+            "single verify accepted proof with swapped IPA rounds"
+        );
+        assert!(
+            !verify_batch(&g, &[swapped_rounds]),
+            "batch verify accepted proof with swapped IPA rounds"
+        );
+
+        // Swap L with R inside a round.
+        for round in 0..IP_ROUNDS {
+            let mut swapped_lr = base;
+            core::mem::swap(
+                &mut swapped_lr.ip_proof.l[round],
+                &mut swapped_lr.ip_proof.r[round],
+            );
+            assert_ne!(swapped_lr, base);
+            assert!(
+                !verify(&g, &swapped_lr),
+                "single verify accepted proof with L/R swapped in round {round}"
+            );
+            assert!(
+                !verify_batch(&g, &[swapped_lr]),
+                "batch verify accepted proof with L/R swapped in round {round}"
+            );
+        }
+    }
 }
