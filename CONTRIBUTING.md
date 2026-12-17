@@ -87,6 +87,8 @@ CI additionally runs **Miri** (memory safety, `soroban-zk-core`), **Kani** (form
 - Tick every box in the PR template **after actually running the command**. PRs with unchecked
   boxes are not reviewed.
 
+See [`scripts/README.md`](scripts/README.md) for the purpose, inputs, exit codes, and local run commands for the guard scripts.
+
 ## 5. What the Contributor Guard checks
 
 The **Contributor Guard** workflow (`.github/workflows/contributor-guard.yml`) runs
