@@ -190,9 +190,9 @@ pub fn field_to_bytes(env: &Env, x: &U256) -> [u8; 32] {
 //
 // Re-export the pure-core primitives so callers only need to import this module.
 pub use soroban_zk_core::sha256_words::{
-    digest_bytes_to_words, digest_words_to_bytes, field_to_words, pack_bytes_to_words,
-    pack_field_slice_into, unpack_words_to_bytes, unpack_words_to_fields, words_to_field,
-    words_to_u256,
+    digest_bytes_to_words, digest_words_to_bytes, field_to_be_words, field_to_words,
+    pack_bytes_to_words, pack_field_slice_into, pack_fields, pack_fields_into,
+    unpack_words_to_bytes, unpack_words_to_fields, words_to_field, words_to_u256,
 };
 
 /// Convert a Soroban [`U256`] field element into its SHA-256 word representation.
@@ -204,26 +204,42 @@ pub use soroban_zk_core::sha256_words::{
 /// Returns [`ZkError::InvalidFieldElement`] if `x` encodes a value ≥ the BN254
 /// scalar field modulus.
 pub fn u256_to_words(env: &Env, x: &U256) -> Result<[u32; 8], ZkError> {
+    fr_to_words(env, x)
+}
+
+/// Convert a Soroban [`U256`] that is a canonical BN254 scalar field element
+/// into eight big-endian SHA-256 words.
+///
+/// This is the explicit validated form of [`u256_to_words`].
+///
+/// # Errors
+/// Returns [`ZkError::InvalidFieldElement`] if `x ≥ BN254::FR_MODULUS`.
+pub fn fr_to_words(env: &Env, x: &U256) -> Result<[u32; 8], ZkError> {
+    use ethnum::u256 as eth_u256;
     let bytes = field_to_bytes(env, x);
-    Ok(pack_bytes_to_words(&bytes))
-    // Note: `field_to_bytes` is just a byte serialisation; the range check is
-    // performed by the caller validating the U256 before passing it here.
-    // We do a best-effort range check via field_to_words on the eth_u256 value:
+    let eth = eth_u256::from_be_bytes(bytes);
+    field_to_words(eth)
+}
+
+/// Convert a Soroban [`U256`] into eight big-endian SHA-256 words with no
+/// field-modulus range check.
+///
+/// Use only when `x` is intentionally treated as a raw 256-bit digest/bitstring,
+/// not as a canonical BN254 scalar field element.
+pub fn raw_u256_to_words(env: &Env, x: &U256) -> [u32; 8] {
+    let bytes = field_to_bytes(env, x);
+    pack_bytes_to_words(&bytes)
 }
 
 /// Convert a Soroban [`U256`] field element (validated in-range) into its
 /// SHA-256 word representation.
 ///
-/// Unlike [`u256_to_words`], this function validates that `x` is a valid BN254
-/// scalar field element before packing.
+/// Alias for [`u256_to_words`] / [`fr_to_words`]; kept for compatibility.
 ///
 /// # Errors
 /// Returns [`ZkError::InvalidFieldElement`] if `x ≥ r`.
 pub fn validated_u256_to_words(env: &Env, x: &U256) -> Result<[u32; 8], ZkError> {
-    use ethnum::u256 as eth_u256;
-    let bytes = field_to_bytes(env, x);
-    let eth = eth_u256::from_be_bytes(bytes);
-    field_to_words(eth)
+    fr_to_words(env, x)
 }
 
 /// Convert a SHA-256 word array back into a Soroban [`U256`].
@@ -402,5 +418,55 @@ mod tests {
             out[i] = (hi * 16 + lo) as u8;
         }
         out
+    }
+
+    #[test]
+    fn u256_to_words_enforces_fr_modulus_and_round_trips() {
+        let env = env();
+        // Valid scalar round-trip.
+        let x = U256::from_u128(&env, 42);
+        let words = u256_to_words(&env, &x).unwrap();
+        let back = words_to_u256_host(&env, &words);
+        assert_eq!(back, x);
+
+        // FR_MODULUS is out of range.
+        let modulus = soroban_zk_core::Bn254::FR_MODULUS;
+        let bytes = modulus.to_be_bytes();
+        let m = U256::from_be_bytes(&env, &Bytes::from_array(&env, &bytes));
+        assert_eq!(u256_to_words(&env, &m), Err(ZkError::InvalidFieldElement));
+        assert_eq!(fr_to_words(&env, &m), Err(ZkError::InvalidFieldElement));
+        assert_eq!(
+            validated_u256_to_words(&env, &m),
+            Err(ZkError::InvalidFieldElement)
+        );
+
+        // FR_MODULUS - 1 (max valid scalar) round-trips.
+        let mut max_bytes = bytes;
+        let mut i: isize = 31;
+        while i >= 0 {
+            let idx = i as usize;
+            if max_bytes[idx] > 0 {
+                max_bytes[idx] -= 1;
+                break;
+            }
+            max_bytes[idx] = 0xff;
+            i -= 1;
+        }
+        let max = U256::from_be_bytes(&env, &Bytes::from_array(&env, &max_bytes));
+        let words = fr_to_words(&env, &max).unwrap();
+        let back = words_to_u256_host(&env, &words);
+        assert_eq!(back, max);
+    }
+
+    #[test]
+    fn raw_u256_to_words_allows_non_canonical_bitstring() {
+        let env = env();
+        let modulus = soroban_zk_core::Bn254::FR_MODULUS;
+        let bytes = modulus.to_be_bytes();
+        let m = U256::from_be_bytes(&env, &Bytes::from_array(&env, &bytes));
+        // Raw path intentionally skips field validation.
+        let words = raw_u256_to_words(&env, &m);
+        let back = words_to_u256_host(&env, &words);
+        assert_eq!(back, m);
     }
 }

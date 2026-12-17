@@ -119,6 +119,16 @@ pub fn field_to_words(field: u256) -> Result<[u32; 8], ZkError> {
     Ok(pack_bytes_to_words(&field.to_be_bytes()))
 }
 
+/// Canonical name for [`field_to_words`]: converts a BN254 scalar field element
+/// into eight big-endian SHA-256 words.
+///
+/// # Errors
+/// Returns [`ZkError::InvalidFieldElement`] if `field >= Bn254::FR_MODULUS`.
+#[inline]
+pub fn field_to_be_words(field: u256) -> Result<[u32; 8], ZkError> {
+    field_to_words(field)
+}
+
 /// Convert a SHA-256 word array back into a BN254 field element.
 ///
 /// The words are unpacked into a 32-byte big-endian buffer with
@@ -176,38 +186,42 @@ pub fn words_to_u256(words: &[u32; 8]) -> u256 {
 /// let words: [u32; 16] = pack_fields::<2>(&[a, b]).unwrap();
 /// ```
 #[inline]
-pub fn pack_fields<const N: usize>(fields: &[u256; N]) -> Result<[u32; N], ZkError>
-where
-    [u32; N]: Sized,
-{
-    // We need N to be a multiple of 8 since each field element packs to 8 words.
-    // Because const generics cannot yet express arithmetic constraints in stable
-    // Rust, we assert at runtime (only affects debug builds / tests).
-    debug_assert!(
-        N.is_multiple_of(8),
-        "pack_fields: N must be a multiple of 8 (8 words per field element)"
-    );
-
-    let n_fields = N / 8;
-    debug_assert_eq!(
-        n_fields,
-        fields.len(),
-        "pack_fields: N/8 must equal fields.len()"
-    );
-
-    let mut out = [0u32; N];
+/// Pack an array of `N` BN254 field elements into `N` SHA-256 word blocks.
+///
+/// Each element is validated (`< BN254::FR_MODULUS`) and encoded as eight
+/// big-endian `u32` words. Zero heap allocation.
+///
+/// # Errors
+/// Returns [`ZkError::InvalidFieldElement`] on the first out-of-range element.
+#[inline]
+pub fn pack_fields<const N: usize>(fields: &[u256; N]) -> Result<[[u32; 8]; N], ZkError> {
+    let mut out = [[0u32; 8]; N];
     let mut i = 0usize;
-    while i < n_fields {
-        let words = field_to_words(fields[i])?;
-        let base = i * 8;
-        let mut j = 0usize;
-        while j < 8 {
-            out[base + j] = words[j];
-            j += 1;
-        }
+    while i < N {
+        out[i] = field_to_be_words(fields[i])?;
         i += 1;
     }
     Ok(out)
+}
+
+/// Pack a runtime-length slice of field elements into a caller-supplied
+/// `[u32; 8]` block buffer (one block per field element), with zero heap
+/// allocation.
+///
+/// # Errors
+/// - [`ZkError::InvalidInput`] if `out_words.len() != fields.len()`.
+/// - [`ZkError::InvalidFieldElement`] on the first out-of-range element.
+#[inline]
+pub fn pack_fields_into(fields: &[u256], out_words: &mut [[u32; 8]]) -> Result<(), ZkError> {
+    if out_words.len() != fields.len() {
+        return Err(ZkError::InvalidInput);
+    }
+    let mut i = 0usize;
+    while i < fields.len() {
+        out_words[i] = field_to_be_words(fields[i])?;
+        i += 1;
+    }
+    Ok(())
 }
 
 /// Pack a runtime-length slice of field elements into a caller-supplied word
@@ -637,5 +651,81 @@ mod tests {
     fn words_to_u256_zero() {
         let val = words_to_u256(&[0u32; 8]);
         assert_eq!(val, u256::from(0u8));
+    }
+
+    // ── field_to_be_words / pack_fields (issue #606) ─────────────────────────
+
+    #[test]
+    fn field_to_be_words_round_trip_boundaries() {
+        use crate::Bn254;
+
+        let zero = u256::from(0u8);
+        let one = u256::from(1u8);
+        let max = Bn254::FR_MODULUS - u256::from(1u8);
+
+        for val in [zero, one, max] {
+            let words = field_to_be_words(val).expect("valid scalar");
+            let back = words_to_field(&words).expect("round trip");
+            assert_eq!(back, val);
+        }
+    }
+
+    #[test]
+    fn field_to_be_words_rejects_out_of_range() {
+        use crate::Bn254;
+
+        assert_eq!(
+            field_to_be_words(Bn254::FR_MODULUS),
+            Err(ZkError::InvalidFieldElement)
+        );
+        assert_eq!(
+            field_to_be_words(Bn254::FR_MODULUS + u256::from(1u8)),
+            Err(ZkError::InvalidFieldElement)
+        );
+        assert_eq!(
+            field_to_be_words(u256::MAX),
+            Err(ZkError::InvalidFieldElement)
+        );
+    }
+
+    #[test]
+    fn pack_fields_correct_geometry_and_round_trip() {
+        use crate::Bn254;
+
+        let a = u256::from(0xDEAD_BEEF_u64);
+        let b = Bn254::FR_MODULUS - u256::from(1u8);
+        let packed = pack_fields::<2>(&[a, b]).expect("valid fields");
+        assert_eq!(packed[0], field_to_be_words(a).unwrap());
+        assert_eq!(packed[1], field_to_be_words(b).unwrap());
+
+        let mut flat = [0u32; 16];
+        pack_field_slice_into(&[a, b], &mut flat).expect("flat pack");
+        assert_eq!(&flat[0..8], &packed[0]);
+        assert_eq!(&flat[8..16], &packed[1]);
+    }
+
+    #[test]
+    fn pack_fields_into_round_trip_and_errors() {
+        use crate::Bn254;
+
+        let fields = [u256::from(7u8), u256::from(9u8), u256::from(11u8)];
+        let mut out = [[0u32; 8]; 3];
+        pack_fields_into(&fields, &mut out).expect("pack");
+        for (i, f) in fields.iter().enumerate() {
+            assert_eq!(words_to_field(&out[i]).unwrap(), *f);
+        }
+
+        let mut short = [[0u32; 8]; 2];
+        assert_eq!(
+            pack_fields_into(&fields, &mut short),
+            Err(ZkError::InvalidInput)
+        );
+
+        let bad = [u256::from(1u8), Bn254::FR_MODULUS];
+        let mut out2 = [[0u32; 8]; 2];
+        assert_eq!(
+            pack_fields_into(&bad, &mut out2),
+            Err(ZkError::InvalidFieldElement)
+        );
     }
 }
