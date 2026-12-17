@@ -14,8 +14,8 @@
  */
 
 import { readFileSync, writeFileSync, readdirSync, statSync } from "fs";
-import { resolve, dirname, join, extname } from "path";
-import { fileURLToPath } from "url";
+import { resolve, dirname, join, extname, relative, sep } from "path";
+import { fileURLToPath, pathToFileURL } from "url";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -52,13 +52,41 @@ function walkDir(dir) {
   return files;
 }
 
-function collectDocLines(lines, itemLineIndex) {
+/**
+ * Convert a source file path into a Rust module path relative to the crate src.
+ * Examples:
+ *   src/lib.rs                 -> "root"
+ *   src/stark.rs               -> "stark"
+ *   src/stark/fri.rs           -> "stark::fri"
+ *   src/gadgets/hash/mod.rs    -> "gadgets::hash"
+ */
+export function moduleFromFilePath(filePath, srcPath) {
+  const rel = relative(srcPath, filePath).split(sep).join("/");
+  const withoutExt = rel.replace(/\.rs$/, "");
+  const parts = withoutExt.split("/");
+  const last = parts[parts.length - 1];
+  if (last === "mod") {
+    parts.pop();
+  } else if (last === "lib") {
+    parts.pop();
+  }
+  return parts.length > 0 ? parts.join("::") : "root";
+}
+
+/**
+ * Scan upward from an item and collect all `///` doc lines.
+ * Attributes (`#[...]`) between the item and its docs are skipped.
+ */
+export function collectDocLines(lines, itemLineIndex) {
   const docs = [];
   for (let i = itemLineIndex - 1; i >= 0; i--) {
     const t = lines[i].trim();
     if (t.startsWith("///")) {
       docs.unshift(t.replace(/^\/\/\/\s?/, ""));
-    } else if (t === "" || t.startsWith("#[") || t.startsWith("//!")) {
+    } else if (t.startsWith("#[")) {
+      // Skip attributes such as #[inline], #[contracttype], #[cfg(...)].
+      continue;
+    } else if (t.startsWith("//!") || t === "") {
       break;
     } else {
       break;
@@ -67,7 +95,7 @@ function collectDocLines(lines, itemLineIndex) {
   return docs.join(" ").trim();
 }
 
-function extractSignature(lines, startIndex) {
+export function extractSignature(lines, startIndex) {
   let sig = "";
   for (let i = startIndex; i < Math.min(startIndex + 10, lines.length); i++) {
     const line = lines[i];
@@ -85,8 +113,7 @@ function extractSignature(lines, startIndex) {
 const ITEM_RE =
   /^pub\s+(?:async\s+)?(fn|struct|enum|trait|type|const)\s+(\w+)/;
 
-function parseFile(filePath) {
-  const content = readFileSync(filePath, "utf8");
+export function parseFileContent(content, crateName, module) {
   const lines = content.split("\n");
   const items = [];
 
@@ -100,32 +127,47 @@ function parseFile(filePath) {
     const doc = collectDocLines(lines, i);
     const signature = extractSignature(lines, i);
 
-    items.push({ kind, name, doc, signature });
+    items.push({
+      kind,
+      name,
+      doc,
+      signature,
+      crate: crateName,
+      module,
+      id: `${crateName}::${module}::${name}`,
+    });
   }
 
   return items;
 }
 
-function processCrate({ name, srcPath, description }) {
-  const files = walkDir(srcPath);
+export function parseFile(filePath, crateName, srcPath) {
+  const content = readFileSync(filePath, "utf8");
+  const module = moduleFromFilePath(filePath, srcPath);
+  return parseFileContent(content, crateName, module);
+}
+
+export function processCrate({ name, srcPath, description }) {
+  const files = walkDir(srcPath).sort();
   const items = [];
 
   for (const file of files) {
-    items.push(...parseFile(file));
+    items.push(...parseFile(file, name, srcPath));
   }
 
-  // De-duplicate by name (same name can appear in multiple files via impl blocks)
+  // De-duplicate by full crate::module::name key so identically named items
+  // in different modules are all preserved.
   const seen = new Set();
   const unique = items.filter((item) => {
-    if (seen.has(item.name)) return false;
-    seen.add(item.name);
+    if (seen.has(item.id)) return false;
+    seen.add(item.id);
     return true;
   });
 
   return { name, path: `crates/${name}`, description, items: unique };
 }
 
-function main() {
+export function main() {
   const crates = CRATES.map(processCrate);
   const totalItems = crates.reduce((s, c) => s + c.items.length, 0);
 
@@ -140,4 +182,7 @@ function main() {
   console.log(`Extracted ${totalItems} public items from ${CRATES.length} crates`);
 }
 
-main();
+const invokedPath = process.argv[1] ? pathToFileURL(resolve(process.argv[1])).href : "";
+if (import.meta.url === invokedPath) {
+  main();
+}
