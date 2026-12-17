@@ -1,0 +1,50 @@
+# EditorConfig: https://editorconfig.org
+# Keeps indent style, width and line endings consistent across editors and IDEs.
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+
+# Rust — 4-space indent, matches `cargo fmt` / rustfmt defaults.
+[*.rs]
+indent_style = space
+indent_size = 4
+max_line_length = 100
+
+# TOML — 4-space indent (Cargo.toml, rust-toolchain.toml, deny.toml).
+[*.toml]
+indent_style = space
+indent_size = 4
+
+# TypeScript / JavaScript / JSX / TSX — 2-space indent, matches Prettier default.
+[*.{ts,tsx,js,jsx,mjs,cjs}]
+indent_style = space
+indent_size = 2
+
+# JSON — 2-space indent, matches Prettier default.
+[*.json]
+indent_style = space
+indent_size = 2
+
+# YAML — 2-space indent (GitHub Actions workflows, pnpm config).
+[*.{yml,yaml}]
+indent_style = space
+indent_size = 2
+
+# Markdown / MDX — trim trailing whitespace but preserve two-space line breaks.
+[*.{md,mdx}]
+indent_style = space
+indent_size = 2
+trim_trailing_whitespace = false
+
+# Makefile — tabs are required by Make.
+[Makefile]
+indent_style = tab
+
+# Shell scripts — 4-space indent.
+[*.sh]
+indent_style = space
+indent_size = 4
