@@ -74,6 +74,60 @@ Clearing the top byte of the recipient digest keeps it below 2^248 < r, so the
 value is always canonical. Provers can get it on-chain with `recipient_field` or
 recompute it off-chain from the address XDR.
 
+## Reference circuit (`src/circuit.rs`)
+
+`src/circuit.rs` is a test-only (`#[cfg(test)]`) arkworks R1CS reference
+implementation of the airdrop statement (`AirdropCircuit` implementing
+`ConstraintSynthesizer<Fr>`). The contract itself never compiles or runs this
+file; tests use it to generate real BN254 Groth16 proofs and verifying keys in
+the exact byte formats expected on-chain.
+
+### Inputs and witnesses
+
+- **Public inputs** (allocated in the exact order `[merkle_root, nullifier, recipient]`):
+  - `merkle_root: Fr` — root of the Poseidon2 eligibility tree.
+  - `nullifier: Fr` — per-leaf spend tag.
+  - `recipient: Fr` — canonical field encoding of the recipient address.
+- **Private witnesses**:
+  - `secret: Fr` — user's private preimage.
+  - `siblings: [Fr; DEPTH]` — sibling hashes along the Merkle path (`DEPTH = 4`, 16 leaves in tests).
+  - `path_bits: [bool; DEPTH]` — direction bits (`true` when the current node is the right child).
+
+### Poseidon2 sponge and R1CS gadgets
+
+Both the native helper (`Poseidon2Params::permute` / `hash`) and the R1CS
+gadget (`permute_gadget` / `hash_gadget`) implement the same BN254 Poseidon2
+configuration (`t = 3`, `d = 5`, `FULL_HALF = 4` full rounds on each side,
+`PARTIAL = 56` partial rounds, `ROUNDS = 64`) with round constants from
+`soroban_zk_std::cache::round_constants`:
+
+- **`Wire` and `mul`**: each circuit wire pairs a `LinearCombination<Fr>` with
+  its concrete `Fr` assignment. Linear operations (`add`, `sub`, `scale`) are
+  free; each `mul` allocates one witness variable and one R1CS constraint.
+- **`sbox_gadget`**: computes `x^5` in 3 multiplication constraints
+  (`x2 = x * x`, `x4 = x2 * x2`, `x5 = x4 * x`).
+- **Linear layers**: `external_gadget` adds `s[0] + s[1] + s[2]` to every lane;
+  `internal_gadget` computes `s[i] * diag[i] + sum` (all linear, 0 constraints).
+- **Sponge (`hash_gadget`)**: capacity-zero, rate-2 sponge. It absorbs inputs
+  into `s[0..2]`, permutes on every full 2-element block, runs one final
+  permutation, and returns `s[0]`. `reference_poseidon2_matches_library` pins
+  this to `soroban_zk_std::poseidon2::hash_to_field`.
+
+### Constraints in `generate_constraints`
+
+1. **Leaf and Merkle path**: computes `cur = H(secret)`. For each level
+   `0..DEPTH`:
+   - Enforces booleanity of the path bit: `bit * (1 - bit) = 0`.
+   - Conditionally orders `(left, right)` in one constraint:
+     `swap = bit * (sib - cur)`, `left = cur + swap`, `right = sib - swap`.
+   - Hashes `cur = H(left, right)`.
+   - After the final level, enforces `cur == merkle_root`.
+2. **Nullifier derivation**: computes `H(secret, NULLIFIER_DOMAIN)` with
+   `NULLIFIER_DOMAIN = 1` and enforces equality with the public `nullifier`.
+3. **Recipient binding**: enforces `recipient * recipient = sq` (Tornado-style)
+   so the QAP retains a non-trivial constraint on `recipient`, binding the proof
+   to that address and preventing front-running.
+
 ### Why the nullifier is keyed on its value only
 
 `NullifierStore` records `SHA-256(proof_bytes || inputs_bytes)`. The contract
@@ -132,23 +186,125 @@ deployment would commit to.
 
 ## Build and WASM size
 
+Build the contract for the Soroban `wasm32v1-none` target from the repository root:
+
 ```bash
 cargo build --target wasm32v1-none --release -p airdrop-claim
 ls -l target/wasm32v1-none/release/airdrop_claim.wasm
 ```
 
+You can also build with the Stellar CLI (`stellar contract build --package airdrop-claim`)
+and inspect workspace contract sizes with `make wasm-size`.
+
 The contract depends on `soroban-zk-std` with `default-features = false`
 (workspace default), so the reference `ZkContract` entry points are not linked in.
 
-**Known limitation:** the release WASM is currently about **113 KiB** (115,855
-bytes with the pinned 1.100.0 toolchain), above the 64 KiB Soroban limit. Almost
-all of it comes from the library verifier, not from this contract.
-`groth16_verify` → `pairing_check` → `validate_pairs` re-checks every G1/G2 point
-in software (`soroban_zk_core::Bn254::is_valid_g1_subgroup` /
-`is_in_correct_subgroup`, which pull in `mul_fq`, `invert_fq` and 256-bit
-`divmod`), and `vk_from_bytes` / `Groth16Proof::from_bytes` do the same. For
-comparison, `shielded-asset-template`, which calls the same `groth16_verify`,
-builds to 112,660 bytes; this contract adds about 3 KiB on top. To get under
-64 KiB, the verifier needs a lighter path that leaves point validation to the
-CAP-0074 host functions instead of re-doing it in software. That is a library
-change outside the scope of this example.
+**Expected size and known limitation:** the release WASM is currently about
+**113 KiB** (115,855 bytes with the pinned 1.100.0 toolchain), which is above
+the 64 KiB Soroban network limit. Almost all of it comes from the library
+verifier, not from this contract. `groth16_verify` → `pairing_check` →
+`validate_pairs` re-checks every G1/G2 point in software
+(`soroban_zk_core::Bn254::is_valid_g1_subgroup` / `is_in_correct_subgroup`,
+which pull in `mul_fq`, `invert_fq` and 256-bit `divmod`), and `vk_from_bytes` /
+`Groth16Proof::from_bytes` do the same. For comparison,
+`shielded-asset-template`, which calls the same `groth16_verify`, builds to
+112,660 bytes; this contract adds about 3 KiB on top. To get under 64 KiB, the
+verifier needs a lighter path that leaves point validation to the CAP-0074 host
+functions instead of re-doing it in software. That is a library change outside
+the scope of this example.
+
+## Deployment guide (`stellar contract`)
+
+> **Note:** Deploying to public Stellar testnet/mainnet requires the compiled
+> WASM to be ≤ 64 KiB (see the size note above). The commands below show the
+> full `stellar contract` lifecycle once the verifier size is reduced or when
+> targeting a local/custom network with a higher WASM limit.
+
+### Prerequisites
+
+- Rust with the `wasm32v1-none` target (installed automatically via `rust-toolchain.toml`).
+- [`stellar-cli`](https://github.com/stellar/stellar-cli) (`stellar`) on `PATH`.
+- A funded identity for the target network, e.g. on testnet:
+
+```bash
+stellar keys generate --global admin --network testnet --fund
+```
+
+### 1. Deploy
+
+```bash
+CONTRACT_ID=$(stellar contract deploy \
+  --wasm target/wasm32v1-none/release/airdrop_claim.wasm \
+  --source admin \
+  --network testnet)
+echo "Deployed contract: $CONTRACT_ID"
+```
+
+### 2. Initialise
+
+`init` is one-shot and requires `admin` authorisation:
+
+- `--admin`: Stellar address of the airdrop administrator.
+- `--merkle_root`: Poseidon2 Merkle root of the eligibility tree as a decimal
+  `U256` (must be a canonical BN254 scalar `< r`).
+- `--verifying_key`: 708-byte hex-encoded Groth16 verifying key serialized with
+  `soroban_zk_std::vk_to_bytes` (448-byte header + 4-byte IC count `4` + 4 × 64-byte IC points).
+
+```bash
+stellar contract invoke \
+  --id "$CONTRACT_ID" \
+  --source admin \
+  --network testnet \
+  -- init \
+  --admin "$(stellar keys address admin)" \
+  --merkle_root "$MERKLE_ROOT" \
+  --verifying_key "$VK_HEX"
+```
+
+Verify the stored root and admin:
+
+```bash
+stellar contract invoke --id "$CONTRACT_ID" --network testnet -- merkle_root
+stellar contract invoke --id "$CONTRACT_ID" --network testnet -- admin
+```
+
+Before generating a proof off-chain, a prover or relayer can query the exact
+canonical `recipient` field element the contract expects:
+
+```bash
+stellar contract invoke \
+  --id "$CONTRACT_ID" \
+  --network testnet \
+  -- recipient_field \
+  --recipient "$RECIPIENT_ADDRESS"
+```
+
+### 3. Claim
+
+Anyone (the eligible user or a relayer) can submit `claim`; `--source` does not
+need to match `--recipient` because the Groth16 proof binds the recipient:
+
+- `--proof`: 256-byte hex-encoded Groth16 proof (`A (64) || B (128) || C (64)`).
+- `--nullifier`: decimal `U256` nullifier `H(secret, 1)` (canonical BN254 scalar `< r`).
+- `--recipient`: Stellar address bound in the proof.
+
+```bash
+stellar contract invoke \
+  --id "$CONTRACT_ID" \
+  --source admin \
+  --network testnet \
+  -- claim \
+  --proof "$PROOF_HEX" \
+  --nullifier "$NULLIFIER" \
+  --recipient "$RECIPIENT_ADDRESS"
+```
+
+Check whether a nullifier has been spent:
+
+```bash
+stellar contract invoke \
+  --id "$CONTRACT_ID" \
+  --network testnet \
+  -- is_claimed \
+  --nullifier "$NULLIFIER"
+```
