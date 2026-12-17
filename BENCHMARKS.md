@@ -46,3 +46,32 @@ A Groth16 verification with 1 public input requires:
 The benchmark suite is fully integrated into the project's CI pipeline via the `make bench` target. 
 - All primitives assert `cost <= 100_000_000` to prevent regressions.
 - The `groth16_verify` mock asserts `cost <= 400_000_000` to ensure transactions fit in the budget.
+
+## Dense Polynomial Criterion Baseline
+
+The host-side Criterion benchmark measures dense polynomial evaluation and
+multiplication for valid deterministic inputs. Polynomial construction is done
+outside the timed loops. The multiplication benchmark uses a capacity of 512
+coefficients so the requested 256-by-256 inputs remain valid.
+
+Command:
+
+```text
+cargo bench -p soroban-zk-core --bench polynomial_ops
+```
+
+Results from the local release benchmark run:
+
+| Operation | Size | Criterion estimate |
+| :--- | ---: | :--- |
+| `DensePolynomial::evaluate` | 8 | `[2.2636 µs, 2.5165 µs, 2.8078 µs]` |
+| `DensePolynomial::evaluate` | 64 | `[26.683 µs, 32.679 µs, 39.184 µs]` |
+| `DensePolynomial::evaluate` | 256 | `[189.53 µs, 233.28 µs, 284.10 µs]` |
+| `DensePolynomial::try_mul` | 8 | `[51.317 µs, 65.296 µs, 84.821 µs]` |
+| `DensePolynomial::try_mul` | 64 | `[2.0559 ms, 2.9470 ms, 3.9565 ms]` |
+| `DensePolynomial::try_mul` | 256 | `[80.416 ms, 107.88 ms, 139.47 ms]` |
+
+Each range is Criterion's lower bound, estimate, and upper bound. The run used
+the repository's pinned Rust 1.100.0 toolchain on the local Apple Silicon host;
+Criterion also reported outliers for these measurements, as noted in the
+command output.
