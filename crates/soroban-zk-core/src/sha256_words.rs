@@ -119,6 +119,16 @@ pub fn field_to_words(field: u256) -> Result<[u32; 8], ZkError> {
     Ok(pack_bytes_to_words(&field.to_be_bytes()))
 }
 
+/// Canonical name for [`field_to_words`]: converts a BN254 scalar field element
+/// into eight big-endian SHA-256 words.
+///
+/// # Errors
+/// Returns [`ZkError::InvalidFieldElement`] if `field >= Bn254::FR_MODULUS`.
+#[inline]
+pub fn field_to_be_words(field: u256) -> Result<[u32; 8], ZkError> {
+    field_to_words(field)
+}
+
 /// Convert a SHA-256 word array back into a BN254 field element.
 ///
 /// The words are unpacked into a 32-byte big-endian buffer with
@@ -642,7 +652,6 @@ mod tests {
         let val = words_to_u256(&[0u32; 8]);
         assert_eq!(val, u256::from(0u8));
     }
-}
 
     // ── field_to_be_words / pack_fields (issue #606) ─────────────────────────
 
