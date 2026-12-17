@@ -14,6 +14,7 @@ reviewed quickly.
 
 ```bash
 git clone https://github.com/<you>/Soroban-ZK-Std.git && cd Soroban-ZK-Std
+make help         # list every available target with a one-line description
 make hooks        # once: installs a pre-push rustfmt check
 make ci-rust      # must pass before you open a PR (same checks as CI)
 make guard        # checks your title/files/diff/formatting against our PR rules
