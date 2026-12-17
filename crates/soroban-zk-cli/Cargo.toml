@@ -5,8 +5,14 @@ edition = "2021"
 description = "Developer CLI for Soroban-ZK-Std: import Groth16 verifying keys, encode proofs and inspect BN254 artifacts."
 repository = "https://github.com/georgegoldman/Soroban-ZK-Std"
 readme = "README.md"
+keywords = ["stellar", "soroban", "zk", "groth16", "bn254"]
+categories = ["cryptography", "command-line-utilities"]
 license.workspace = true
 publish = false
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
 
 [lib]
 name = "soroban_zk_cli"

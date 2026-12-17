@@ -4,9 +4,14 @@ version = "0.1.0"
 edition = "2021"
 description = "Compile-time SnarkJS verifying-key embedding and zk_verifier contract macros for soroban-zk-std."
 repository = "https://github.com/georgegoldman/Soroban-ZK-Std"
+readme = "README.md"
 keywords = ["stellar", "soroban", "zk", "groth16", "snarkjs"]
 categories = ["cryptography", "no-std"]
 license.workspace = true
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
 
 [lib]
 proc-macro = true
