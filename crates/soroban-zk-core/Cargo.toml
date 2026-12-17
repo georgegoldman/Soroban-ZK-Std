@@ -4,7 +4,14 @@ version = "0.1.0"
 edition = "2021"
 description = "Core cryptographic primitives for Soroban ZK Standard."
 repository = "https://github.com/georgegoldman/Soroban-ZK-Std"
+documentation = "https://docs.rs/soroban-zk-core"
+readme = "README.md"
+keywords = ["stellar", "soroban", "zk", "cryptography", "zero-knowledge", "bn254", "bulletproofs", "halo2", "plonk", "groth16"]
+categories = ["cryptography", "no-std", "wasm"]
 license.workspace = true
+authors = ["Neslabs <dev@neslabs.io>"]
+rust-version = "1.100.0"
+include = ["src/**/*", "README.md", "LICENSE"]
 
 [lints]
 workspace = true

@@ -1,3 +1,18 @@
+//! # soroban-zk-core
+//!
+//! Core zero-knowledge primitives for Soroban smart contracts, including:
+//!
+//! - **BN254 elliptic curve arithmetic** (G1, scalar multiplication, pairing)
+//! - **Hash functions**: Poseidon2, Rescue, SHA-256
+//! - **Zero-knowledge proof systems**: Bulletproofs, Halo2, Plonk, Groth16
+//! - **ElGamal encryption** over BN254 G1
+//!
+//! ## BN254 Square Root Algorithm
+//!
+//! The square root computation in the BN254 scalar field \\(\mathbb{F}_r\\) uses the
+//! Tonelli–Shanks algorithm. A detailed specification with a worked example is available
+//! in [`BN254_Square_Root_Algorithm.md`](BN254_Square_Root_Algorithm.md).
+
 #![no_std]
 use ethnum::u256;
 #[allow(unused_extern_crates)]
