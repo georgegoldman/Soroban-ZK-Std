@@ -249,7 +249,155 @@ $$
 
 ---
 
-# 4. Integration Logic for Protocol Engineer
+# 4. Worked Example: Tonelli–Shanks in a Small Field
+
+To make the algorithm concrete, we trace **Tonelli–Shanks** in a tiny prime field where every intermediate value fits in a few bits.
+
+## Parameters
+
+- Prime: \(p = 13\)
+- \(p \equiv 1 \pmod 4\), so we cannot use the simple exponentiation trick
+- \(p - 1 = 12 = Q \cdot 2^S\) with \(Q = 3,\; S = 2\)
+- Quadratic non-residue: \(z = 2\) (since \(2^{(13-1)/2} = 2^6 = 64 \equiv 12 \equiv -1 \pmod{13}\))
+- Input: \(a = 10\) (a quadratic residue because \(10^6 \equiv 1 \pmod{13}\))
+
+---
+
+## Step 1: Euler's Criterion
+
+$$
+a^{(p-1)/2} = 10^6 \equiv 1 \pmod{13}
+$$
+
+Result is \(1\), so \(a = 10\) is a quadratic residue.
+
+---
+
+## Step 2: Initialize
+
+$$
+M = S = 2
+$$
+
+$$
+c = z^Q = 2^3 = 8 \pmod{13}
+$$
+
+$$
+t = a^Q = 10^3 = 1000 \equiv 12 \pmod{13}
+$$
+
+$$
+R = a^{(Q+1)/2} = 10^2 = 100 \equiv 9 \pmod{13}
+$$
+
+---
+
+## Step 3: Iterate
+
+### Iteration 1
+
+Current state: \(t = 12\)
+
+Find smallest \(i > 0\) with \(t^{2^i} \equiv 1\):
+
+- \(i = 1:\; t^2 = 12^2 = 144 \equiv 1 \pmod{13}\) ✓
+
+So \(i = 1\).
+
+Compute:
+
+$$
+b = c^{2^{M-i-1}} = c^{2^{2-1-1}} = c^{2^0} = c = 8
+$$
+
+Update variables:
+
+$$
+M \gets i = 1
+$$
+
+$$
+c \gets b^2 = 8^2 = 64 \equiv 12 \pmod{13}
+$$
+
+$$
+t \gets t \cdot b^2 = 12 \cdot 12 = 144 \equiv 1 \pmod{13}
+$$
+
+$$
+R \gets R \cdot b = 9 \cdot 8 = 72 \equiv 7 \pmod{13}
+$$
+
+Now \(t = 1\), so the loop terminates.
+
+---
+
+## Result
+
+$$
+R = 7
+$$
+
+Check: \(7^2 = 49 \equiv 10 \pmod{13}\) ✓
+
+The two square roots are \(7\) and \(-7 \equiv 6 \pmod{13}\).
+
+---
+
+## Verification Script (Python / SageMath)
+
+```python
+def tonelli_shanks(a, p):
+    """Return a square root of a modulo p (p prime, p ≡ 1 mod 4)."""
+    if a == 0:
+        return 0
+    # Euler's criterion
+    if pow(a, (p - 1) // 2, p) == p - 1:
+        return None
+    # Factor p-1 = Q * 2^S
+    S = 0
+    Q = p - 1
+    while Q % 2 == 0:
+        Q //= 2
+        S += 1
+    # Find quadratic non-residue z
+    z = 2
+    while pow(z, (p - 1) // 2, p) != p - 1:
+        z += 1
+    # Initialize
+    M = S
+    c = pow(z, Q, p)
+    t = pow(a, Q, p)
+    R = pow(a, (Q + 1) // 2, p)
+    # Iterate
+    while t != 1:
+        # Find smallest i such that t^(2^i) = 1
+        i = 1
+        t2i = (t * t) % p
+        while t2i != 1:
+            t2i = (t2i * t2i) % p
+            i += 1
+        b = pow(c, 1 << (M - i - 1), p)
+        M = i
+        c = (b * b) % p
+        t = (t * c) % p
+        R = (R * b) % p
+    return R
+
+# Test with the worked example
+p = 13
+a = 10
+root = tonelli_shanks(a, p)
+print(f"sqrt({a}) mod {p} = {root}")
+print(f"Check: {root}^2 mod {p} = {(root * root) % p}")
+# Output: sqrt(10) mod 13 = 7
+#         Check: 7^2 mod 13 = 10
+```
+
+---
+
+# 5. Integration Logic for Protocol Engineer
 
 ## G1 Point Decompression
 
@@ -306,7 +454,7 @@ $$
 
 ---
 
-# 5. Implementation Notes
+# 6. Implementation Notes
 
 ## Modular Exponentiation
 
