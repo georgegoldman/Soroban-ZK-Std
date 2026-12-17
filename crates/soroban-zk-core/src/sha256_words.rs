@@ -638,4 +638,162 @@ mod tests {
         let val = words_to_u256(&[0u32; 8]);
         assert_eq!(val, u256::from(0u8));
     }
+
+    // ── Boundary tests for field/word conversion (Issue #XXX) ────────────────
+
+    /// Test `field_to_words` with zero (minimum valid field element).
+    #[test]
+    fn field_to_words_boundary_zero() {
+        let zero = u256::from(0u8);
+        let result = field_to_words(zero);
+        assert!(result.is_ok(), "field_to_words(0) should succeed");
+        let words = result.unwrap();
+        assert_eq!(words, [0u32; 8]);
+    }
+
+    /// Test `field_to_words` with 1.
+    #[test]
+    fn field_to_words_boundary_one() {
+        let one = u256::from(1u8);
+        let result = field_to_words(one);
+        assert!(result.is_ok(), "field_to_words(1) should succeed");
+        let words = result.unwrap();
+        // 1 in big-endian: all zeros except the last byte
+        assert_eq!(words[7], 0x00000001_u32);
+        for &word in &words[..7] {
+            assert_eq!(word, 0u32);
+        }
+    }
+
+    /// Test `field_to_words` with FR_MODULUS - 1 (maximum valid field element).
+    #[test]
+    fn field_to_words_boundary_fr_modulus_minus_one() {
+        let max_valid = Bn254::FR_MODULUS - u256::from(1u8);
+        let result = field_to_words(max_valid);
+        assert!(
+            result.is_ok(),
+            "field_to_words(FR_MODULUS - 1) should succeed"
+        );
+        let words = result.unwrap();
+        // Verify round-trip: words → field should give back the same value
+        let recovered = words_to_u256(&words);
+        assert_eq!(recovered, max_valid);
+    }
+
+    /// Test `field_to_words` with FR_MODULUS (should return error).
+    #[test]
+    fn field_to_words_boundary_fr_modulus_rejected() {
+        let result = field_to_words(Bn254::FR_MODULUS);
+        assert_eq!(
+            result,
+            Err(ZkError::InvalidFieldElement),
+            "field_to_words(FR_MODULUS) must return InvalidFieldElement"
+        );
+    }
+
+    /// Test `field_to_words` with u256::MAX (should return error).
+    #[test]
+    fn field_to_words_boundary_u256_max_rejected() {
+        let result = field_to_words(u256::MAX);
+        assert_eq!(
+            result,
+            Err(ZkError::InvalidFieldElement),
+            "field_to_words(u256::MAX) must return InvalidFieldElement"
+        );
+    }
+
+    /// Test `words_to_field` with zero (minimum valid field element).
+    #[test]
+    fn words_to_field_boundary_zero() {
+        let words = [0u32; 8];
+        let result = words_to_field(&words);
+        assert!(result.is_ok(), "words_to_field([0; 8]) should succeed");
+        assert_eq!(result.unwrap(), u256::from(0u8));
+    }
+
+    /// Test `words_to_field` with 1.
+    #[test]
+    fn words_to_field_boundary_one() {
+        let mut words = [0u32; 8];
+        words[7] = 1;
+        let result = words_to_field(&words);
+        assert!(result.is_ok(), "words_to_field with value 1 should succeed");
+        assert_eq!(result.unwrap(), u256::from(1u8));
+    }
+
+    /// Test `words_to_field` with FR_MODULUS - 1 (maximum valid field element).
+    #[test]
+    fn words_to_field_boundary_fr_modulus_minus_one() {
+        let max_valid = Bn254::FR_MODULUS - u256::from(1u8);
+        let bytes = max_valid.to_be_bytes();
+        let words = pack_bytes_to_words(&bytes);
+        let result = words_to_field(&words);
+        assert!(
+            result.is_ok(),
+            "words_to_field(FR_MODULUS - 1) should succeed"
+        );
+        assert_eq!(result.unwrap(), max_valid);
+    }
+
+    /// Test `words_to_field` with FR_MODULUS (should return error).
+    #[test]
+    fn words_to_field_boundary_fr_modulus_rejected() {
+        let modulus = Bn254::FR_MODULUS;
+        let bytes = modulus.to_be_bytes();
+        let words = pack_bytes_to_words(&bytes);
+        let result = words_to_field(&words);
+        assert_eq!(
+            result,
+            Err(ZkError::InvalidFieldElement),
+            "words_to_field(FR_MODULUS) must return InvalidFieldElement"
+        );
+    }
+
+    /// Test `words_to_field` with u256::MAX (should return error).
+    #[test]
+    fn words_to_field_boundary_u256_max_rejected() {
+        let words = [u32::MAX; 8];
+        let result = words_to_field(&words);
+        assert_eq!(
+            result,
+            Err(ZkError::InvalidFieldElement),
+            "words_to_field(u256::MAX) must return InvalidFieldElement"
+        );
+    }
+
+    /// Test round-trip: `words_to_field(field_to_words(x)) == x` for 0.
+    #[test]
+    fn round_trip_field_words_field_zero() {
+        let original = u256::from(0u8);
+        let words = field_to_words(original).expect("field_to_words(0) should succeed");
+        let recovered = words_to_field(&words).expect("words_to_field should succeed");
+        assert_eq!(
+            recovered, original,
+            "Round-trip for 0: words_to_field(field_to_words(0)) == 0"
+        );
+    }
+
+    /// Test round-trip: `words_to_field(field_to_words(x)) == x` for 1.
+    #[test]
+    fn round_trip_field_words_field_one() {
+        let original = u256::from(1u8);
+        let words = field_to_words(original).expect("field_to_words(1) should succeed");
+        let recovered = words_to_field(&words).expect("words_to_field should succeed");
+        assert_eq!(
+            recovered, original,
+            "Round-trip for 1: words_to_field(field_to_words(1)) == 1"
+        );
+    }
+
+    /// Test round-trip: `words_to_field(field_to_words(x)) == x` for FR_MODULUS - 1.
+    #[test]
+    fn round_trip_field_words_field_fr_modulus_minus_one() {
+        let original = Bn254::FR_MODULUS - u256::from(1u8);
+        let words = field_to_words(original).expect("field_to_words(FR_MODULUS - 1) should succeed");
+        let recovered = words_to_field(&words).expect("words_to_field should succeed");
+        assert_eq!(
+            recovered, original,
+            "Round-trip for FR_MODULUS - 1: words_to_field(field_to_words(x)) == x"
+        );
+    }
 }
