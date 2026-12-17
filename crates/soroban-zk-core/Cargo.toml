@@ -4,7 +4,14 @@ version = "0.1.0"
 edition = "2021"
 description = "Core cryptographic primitives for Soroban ZK Standard."
 repository = "https://github.com/georgegoldman/Soroban-ZK-Std"
+readme = "README.md"
+keywords = ["stellar", "soroban", "zk", "cryptography", "no-std"]
+categories = ["cryptography", "no-std", "wasm"]
 license.workspace = true
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
 
 [lints]
 workspace = true
