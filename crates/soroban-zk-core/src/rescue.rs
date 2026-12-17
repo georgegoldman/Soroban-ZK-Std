@@ -541,8 +541,46 @@ pub const ROUND_KEYS: [[u256; STATE]; 2 * ROUNDS] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
+
+    fn arb_fr() -> impl Strategy<Value = u256> {
+        (any::<u128>(), any::<u128>())
+            .prop_map(|(hi, lo)| u256::from_words(hi, lo) % Bn254::FR_MODULUS)
+    }
+
+    fn arb_state() -> impl Strategy<Value = [u256; STATE]> {
+        [arb_fr(), arb_fr(), arb_fr()]
+    }
 
     // ── MdsMat tests ─────────────────────────────────────────────────────────
+
+    /// `MdsMat::cauchy().entry(i, j)` must match `CAUCHY_MDS[i][j]` for all `i, j`.
+    #[test]
+    fn mds_entries_match_cauchy_constant() {
+        let mds = MdsMat::cauchy();
+        for i in 0..STATE {
+            for j in 0..STATE {
+                assert_eq!(
+                    mds.entry(i, j),
+                    CAUCHY_MDS[i][j],
+                    "MdsMat::cauchy().entry({i}, {j}) must equal CAUCHY_MDS[{i}][{j}]"
+                );
+            }
+        }
+    }
+
+    /// `MdsMat::row(i)` must return the expected `i`-th row of `CAUCHY_MDS`.
+    #[test]
+    fn mds_row_returns_expected_row() {
+        let mds = MdsMat::cauchy();
+        for i in 0..STATE {
+            assert_eq!(
+                *mds.row(i),
+                CAUCHY_MDS[i],
+                "MdsMat::cauchy().row({i}) must equal CAUCHY_MDS[{i}]"
+            );
+        }
+    }
 
     /// All entries of the Cauchy MDS matrix must be non-zero field elements.
     #[test]
@@ -751,6 +789,55 @@ mod tests {
             s_direct, s_wrapper,
             "linear_layer must agree with mds_multiply on a pre-built matrix"
         );
+    }
+
+    proptest! {
+        /// Property test: `mds(a + b) == mds(a) + mds(b)` for arbitrary field states.
+        #[test]
+        #[cfg_attr(miri, ignore)]
+        fn prop_mds_is_additive(a in arb_state(), b in arb_state()) {
+            let mds = MdsMat::cauchy();
+
+            let mut sum = [u256::ZERO; STATE];
+            for i in 0..STATE {
+                sum[i] = Bn254::add(a[i], b[i]);
+            }
+            mds_multiply(&mds, &mut sum);
+
+            let mut mds_a = a;
+            let mut mds_b = b;
+            mds_multiply(&mds, &mut mds_a);
+            mds_multiply(&mds, &mut mds_b);
+
+            let mut expected = [u256::ZERO; STATE];
+            for i in 0..STATE {
+                expected[i] = Bn254::add(mds_a[i], mds_b[i]);
+            }
+
+            prop_assert_eq!(sum, expected);
+        }
+
+        /// Property test: `mds(k * a) == k * mds(a)` for arbitrary scalar `k` and state `a`.
+        #[test]
+        #[cfg_attr(miri, ignore)]
+        fn prop_mds_is_homogeneous(k in arb_fr(), a in arb_state()) {
+            let mds = MdsMat::cauchy();
+
+            let mut scaled_in = [u256::ZERO; STATE];
+            for i in 0..STATE {
+                scaled_in[i] = Bn254::mul(k, a[i]);
+            }
+            mds_multiply(&mds, &mut scaled_in);
+
+            let mut mds_a = a;
+            mds_multiply(&mds, &mut mds_a);
+            let mut expected = [u256::ZERO; STATE];
+            for i in 0..STATE {
+                expected[i] = Bn254::mul(k, mds_a[i]);
+            }
+
+            prop_assert_eq!(scaled_in, expected);
+        }
     }
 
     // ── S-box tests ───────────────────────────────────────────────────────────
