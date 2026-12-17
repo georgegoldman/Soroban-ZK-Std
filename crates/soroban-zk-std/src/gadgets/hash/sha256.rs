@@ -419,7 +419,6 @@ mod tests {
         }
         out
     }
-}
 
     #[test]
     fn u256_to_words_enforces_fr_modulus_and_round_trips() {
