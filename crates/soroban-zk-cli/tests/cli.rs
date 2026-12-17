@@ -156,6 +156,106 @@ fn cargo_subcommand_strips_its_name() {
     assert!(stdout(&o).contains("result: OK"));
 }
 
+fn assert_no_partial_output(path: &std::path::Path) {
+    assert!(
+        !path.exists(),
+        "partial output file must not be created: {}",
+        path.display()
+    );
+}
+
+#[test]
+fn missing_input_file_fails_with_path_and_nonzero_exit() {
+    let missing = std::env::temp_dir().join(format!(
+        "soroban-zk-cli-missing-{}-{}.json",
+        std::process::id(),
+        std::thread::current().name().unwrap_or("t")
+    ));
+    let _ = std::fs::remove_file(&missing);
+    let missing_s = missing.to_string_lossy().into_owned();
+
+    for args in [
+        vec!["import-vk", "--input", missing_s.as_str()],
+        vec![
+            "encode-proof",
+            "--proof",
+            missing_s.as_str(),
+            "--public",
+            &fixture("public.json"),
+        ],
+        vec!["inspect", missing_s.as_str()],
+    ] {
+        let o = soroban_zk(&args);
+        assert_fails(&o, "cannot read");
+        assert!(
+            stderr(&o).contains(&missing_s),
+            "stderr should name the missing path for {args:?}:\n{}",
+            stderr(&o)
+        );
+    }
+}
+
+#[test]
+fn unreadable_directory_input_fails_with_path_and_nonzero_exit() {
+    let dir = std::env::temp_dir().join(format!("soroban-zk-cli-dir-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let dir_s = dir.to_string_lossy().into_owned();
+
+    for args in [
+        vec!["import-vk", "--input", dir_s.as_str()],
+        vec![
+            "encode-proof",
+            "--proof",
+            dir_s.as_str(),
+            "--public",
+            &fixture("public.json"),
+        ],
+        vec!["inspect", dir_s.as_str()],
+    ] {
+        let o = soroban_zk(&args);
+        assert_fails(&o, "cannot read");
+        assert!(
+            stderr(&o).contains(&dir_s),
+            "stderr should name the unreadable path for {args:?}:\n{}",
+            stderr(&o)
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn import_vk_does_not_create_partial_output_on_missing_or_unreadable_input() {
+    let out = std::env::temp_dir().join(format!("soroban-zk-partial-{}.rs", std::process::id()));
+    let missing = "/nope/soroban-zk-missing-input.json";
+
+    let _ = std::fs::remove_file(&out);
+    let o = soroban_zk(&[
+        "import-vk",
+        "--input",
+        missing,
+        "--out",
+        &out.to_string_lossy(),
+    ]);
+    assert_fails(&o, missing);
+    assert_no_partial_output(&out);
+
+    let dir = std::env::temp_dir().join(format!("soroban-zk-cli-dir-out-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let dir_s = dir.to_string_lossy().into_owned();
+    let o = soroban_zk(&[
+        "import-vk",
+        "--input",
+        &dir_s,
+        "--out",
+        &out.to_string_lossy(),
+    ]);
+    assert_fails(&o, &dir_s);
+    assert_no_partial_output(&out);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn inspect_accepts_every_fixture() {
     for f in [
