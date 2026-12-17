@@ -283,6 +283,124 @@ mod tests {
     }
 
     #[test]
+    fn lookup_hits_first_and_last_rows_in_linear_and_sorted_modes() {
+        let env = env();
+        let mut rows = Vec::new(&env);
+        for x in [10u128, 20, 30] {
+            let mut row = Vec::new(&env);
+            row.push_back(U256::from_u128(&env, x));
+            row.push_back(U256::from_u128(&env, x * 2));
+            rows.push_back(row);
+        }
+
+        let mut lut = Lut::new(1, rows).unwrap();
+        assert_eq!(
+            lut.lookup(&[U256::from_u128(&env, 10)]).unwrap(),
+            U256::from_u128(&env, 20)
+        );
+        assert_eq!(
+            lut.lookup(&[U256::from_u128(&env, 30)]).unwrap(),
+            U256::from_u128(&env, 60)
+        );
+
+        lut.sort();
+        assert_eq!(
+            lut.lookup(&[U256::from_u128(&env, 10)]).unwrap(),
+            U256::from_u128(&env, 20)
+        );
+        assert_eq!(
+            lut.lookup(&[U256::from_u128(&env, 30)]).unwrap(),
+            U256::from_u128(&env, 60)
+        );
+    }
+
+    #[test]
+    fn lookup_miss_returns_documented_error() {
+        let env = env();
+        let mut rows = Vec::new(&env);
+        for x in 0u128..4 {
+            let mut row = Vec::new(&env);
+            row.push_back(U256::from_u128(&env, x));
+            row.push_back(U256::from_u128(&env, x * 10));
+            rows.push_back(row);
+        }
+
+        let mut lut = Lut::new(1, rows).unwrap();
+        let missing = U256::from_u128(&env, 4);
+        assert_eq!(
+            lut.lookup(&[missing.clone()]),
+            Err(ZkError::ConstraintUnsatisfied)
+        );
+        assert_eq!(
+            lut.assert_lookup(&[missing.clone()], &U256::from_u128(&env, 40)),
+            Err(ZkError::ConstraintUnsatisfied)
+        );
+
+        lut.sort();
+        assert_eq!(
+            lut.lookup(&[missing.clone()]),
+            Err(ZkError::ConstraintUnsatisfied)
+        );
+        assert_eq!(
+            lut.assert_lookup(&[missing], &U256::from_u128(&env, 40)),
+            Err(ZkError::ConstraintUnsatisfied)
+        );
+    }
+
+    #[test]
+    fn single_row_table_supports_hit_and_miss() {
+        let env = env();
+        let mut rows = Vec::new(&env);
+        let mut row = Vec::new(&env);
+        row.push_back(U256::from_u128(&env, 7));
+        row.push_back(U256::from_u128(&env, 49));
+        rows.push_back(row);
+
+        let mut lut = Lut::new(1, rows).unwrap();
+        assert_eq!(lut.len(), 1);
+        assert!(!lut.is_empty());
+        assert_eq!(
+            lut.lookup(&[U256::from_u128(&env, 7)]).unwrap(),
+            U256::from_u128(&env, 49)
+        );
+        assert_eq!(
+            lut.lookup(&[U256::from_u128(&env, 8)]),
+            Err(ZkError::ConstraintUnsatisfied)
+        );
+
+        lut.sort();
+        assert_eq!(
+            lut.lookup(&[U256::from_u128(&env, 7)]).unwrap(),
+            U256::from_u128(&env, 49)
+        );
+        assert_eq!(
+            lut.lookup(&[U256::from_u128(&env, 8)]),
+            Err(ZkError::ConstraintUnsatisfied)
+        );
+    }
+
+    #[test]
+    fn empty_table_is_empty_and_returns_miss() {
+        let env = env();
+        let mut lut = Lut::new(1, Vec::new(&env)).unwrap();
+
+        assert_eq!(lut.len(), 0);
+        assert!(lut.is_empty());
+        assert_eq!(
+            lut.lookup(&[U256::from_u128(&env, 0)]),
+            Err(ZkError::ConstraintUnsatisfied)
+        );
+
+        lut.sort();
+        assert_eq!(lut.len(), 0);
+        assert!(lut.is_empty());
+        assert_eq!(
+            lut.lookup(&[U256::from_u128(&env, 0)]),
+            Err(ZkError::ConstraintUnsatisfied)
+        );
+    }
+
+    #[test]
     fn assert_lookup_rejects_wrong_output() {
         let env = env();
         let mut rows = Vec::new(&env);
