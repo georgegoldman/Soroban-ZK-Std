@@ -26,9 +26,10 @@ crate receive security fixes.
    impact (soundness, DoS, side-channel, or supply-chain), and a proof of concept
    or failing test if available.
 3. Response SLA: you will receive an acknowledgement within **72 hours** and a
-   triage/status update within **7 days**. We coordinate disclosure timelines
-   with reporters and credit you in the advisory unless you prefer to remain
-   anonymous.
+   triage/status update within **7 days**. We target a fix or mitigation within
+   **7 days for critical** issues, **30 days for high** issues, and **90 days
+   for medium or low** issues. We coordinate disclosure timelines with reporters
+   and credit you in the advisory unless you prefer to remain anonymous.
 
 ## Audit Scope
 
