@@ -18,7 +18,6 @@ pub use gadgets::hash::rescue_prime;
 pub mod telemetry;
 pub mod verifier;
 pub mod vk;
-pub mod zkvm;
 
 /// Compile-time SnarkJS verifying-key embedding and the `#[zk_verifier]`
 /// contract attribute (Issue #567). Enabled by the default `macros` feature.
@@ -51,24 +50,19 @@ pub use merkle_tree::{
 pub use pairing::{pairing_check, G2Affine};
 pub use plonk_kzg::{verify_plonk_kzg, verify_plonk_kzg_batch};
 pub use vk::{
-    clear_proof_context, clear_vk, load_vk, save_vk, set_proof_context, vk_from_bytes, vk_to_bytes,
-    OwnedVerifyingKey, VerificationContext, VkMeta, VkStorageKey, G1_GENERATOR, G2_GENERATOR,
-    VK_CHUNK_SIZE,
+    clear_proof_context, clear_vk, clear_vk_for_circuit, load_vk, load_vk_for_circuit, save_vk,
+    save_vk_for_circuit, set_proof_context, vk_from_bytes, vk_to_bytes, OwnedVerifyingKey,
+    VerificationContext, VkMeta, VkStorageKey, G1_GENERATOR, G2_GENERATOR, VK_CHUNK_SIZE,
 };
 
 pub use rescue_prime::{
     rescue_prime_hash, rescue_prime_hash_cached, RescueParams, RescueSponge, ROUNDS, STATE,
 };
-pub use zkvm::{
-    mask_bn254_fr, risc0_claim_digest_from_journal, risc0_groth16_vk, sp1_committed_values_digest,
-    sp1_groth16_vk, split_digest, verify_risc0_journal, verify_risc0_receipt, verify_sp1_receipt,
-    Risc0Receipt, Risc0VerifierParams, Sp1Receipt, Sp1VerifierParams,
-};
 
 use ethnum::u256 as eth_u256;
 use soroban_sdk::{contracterror, Env, U256};
 #[cfg(feature = "contract")]
-use soroban_sdk::{Address, Bytes, Vec};
+use soroban_sdk::{Address, Bytes, Symbol, Vec};
 use soroban_zk_core::{Bn254, Fr, SafeFrom, ZkError};
 
 /// Validates a Soroban U256 as a BN254 scalar.
@@ -258,6 +252,34 @@ impl ZkContract {
         Ok(())
     }
 
+    /// Persists a verification key for `circuit_id` under its own storage
+    /// namespace (Issue #601).
+    ///
+    /// Each circuit owns a separate chunked key, so contracts can hold keys for
+    /// several circuits at once (deposit, withdraw, transfer, ...) and rotate
+    /// one without touching the others. The default (unnamespaced) key written
+    /// by [`Self::set_verifying_key`] is left untouched, and because the
+    /// namespaces are distinct XDR storage keys the two layouts can never
+    /// collide.
+    ///
+    /// **Safety:** the caller must authorize, so a hostile key swap for any
+    /// circuit is impossible without the admin's signature.
+    ///
+    /// # Errors
+    /// - [`ZkContractError::DeserializationError`] if `vk_bytes` is not a valid
+    ///   serialized key.
+    pub fn set_circuit_vk(
+        env: Env,
+        admin: Address,
+        circuit_id: Symbol,
+        vk_bytes: Bytes,
+    ) -> Result<(), ZkContractError> {
+        admin.require_auth();
+        let owned = vk::vk_from_bytes(&env, &vk_bytes).map_err(ZkContractError::from)?;
+        let vk = owned.as_vk();
+        vk::save_vk_for_circuit(&env, circuit_id, &vk).map_err(ZkContractError::from)
+    }
+
     /// Loads the stored verification key, verifies a Groth16 proof against it,
     /// Verifies a zero-knowledge proof with comprehensive structured event emission.
     ///
@@ -290,6 +312,56 @@ impl ZkContract {
         public_inputs: Vec<U256>,
         anti_replay: bool,
     ) -> Result<bool, ZkContractError> {
+        Self::verify_proof_inner(env, proof_bytes, public_inputs, anti_replay, None)
+    }
+
+    /// Verifies a Groth16 proof against the verification key stored under the
+    /// `circuit_id` namespace (Issue #601).
+    ///
+    /// Byte-for-byte the same verification pipeline as [`Self::verify_proof`]
+    /// (anti-replay check, key load, proof deserialization, public-input
+    /// validation, pairing check, nullifier recording, telemetry events); the
+    /// only difference is *which* key is loaded. Domain-separated storage means
+    /// a proof for `deposit` cannot be checked against the `withdraw` key, and
+    /// swapping one circuit's key never disturbs the others.
+    ///
+    /// # Errors
+    /// - [`ZkContractError::StorageError`] if no key is stored for `circuit_id`.
+    /// - Any error [`Self::verify_proof`] can return.
+    ///
+    /// # Example
+    /// ```ignore
+    /// admin.require_auth();
+    /// client.set_circuit_vk(&admin, &symbol_short!("deposit"), &deposit_vk);
+    /// client.set_circuit_vk(&admin, &symbol_short!("withdraw"), &withdraw_vk);
+    /// // Each proof is checked against its own key only.
+    /// client.verify_circuit_proof(&symbol_short!("withdraw"), &proof, &inputs, &true);
+    /// ```
+    pub fn verify_circuit_proof(
+        env: Env,
+        circuit_id: Symbol,
+        proof_bytes: Bytes,
+        public_inputs: Vec<U256>,
+        anti_replay: bool,
+    ) -> Result<bool, ZkContractError> {
+        Self::verify_proof_inner(
+            env,
+            proof_bytes,
+            public_inputs,
+            anti_replay,
+            Some(circuit_id),
+        )
+    }
+
+    /// Shared implementation of [`Self::verify_proof`] and
+    /// [`Self::verify_circuit_proof`]; `circuit_id` selects the key namespace.
+    fn verify_proof_inner(
+        env: Env,
+        proof_bytes: Bytes,
+        public_inputs: Vec<U256>,
+        anti_replay: bool,
+        circuit_id: Option<Symbol>,
+    ) -> Result<bool, ZkContractError> {
         use crate::events::{
             publish_verification_event, ZkFailureContext, ZkVerificationEvent, ZkVerificationStage,
         };
@@ -321,7 +393,11 @@ impl ZkContract {
         }
 
         let result: Result<bool, ZkError> = (|| {
-            let owned = vk::load_vk(&env).inspect_err(|&e| {
+            let owned = match &circuit_id {
+                Some(id) => vk::load_vk_for_circuit(&env, id.clone()),
+                None => vk::load_vk(&env),
+            }
+            .inspect_err(|&e| {
                 let event = ZkVerificationEvent::failure(
                     &env,
                     proof_system,
@@ -452,6 +528,7 @@ impl ZkContract {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use soroban_sdk::testutils::Address as _;
     use soroban_sdk::{Bytes, Env, U256};
 
     #[test]
@@ -725,5 +802,144 @@ mod tests {
         env.as_contract(&id, || {
             assert!(!env.storage().temporary().has(&vk::ProofContextKey::Active));
         });
+    }
+
+    // ── Multi-circuit keyed VKs (Issue #601) ───────────────────────────────
+
+    /// Serialized two-IC-point VK, enough to be a well-formed key but cheap to
+    /// build (the tests only exercise storage routing, never the pairing).
+    fn circuit_test_vk_bytes(env: &Env) -> Bytes {
+        use vk::{OwnedVerifyingKey, G1_GENERATOR, G2_GENERATOR};
+        let owned = OwnedVerifyingKey {
+            alpha_g1: G1_GENERATOR,
+            beta_g2: G2_GENERATOR,
+            gamma_g2: G2_GENERATOR,
+            delta_g2: G2_GENERATOR,
+            ic: alloc::vec![G1_GENERATOR, G1_GENERATOR],
+        };
+        vk::vk_to_bytes(env, &owned.as_vk())
+    }
+
+    #[test]
+    fn set_circuit_vk_stores_each_circuit_in_its_own_namespace() {
+        let env = Env::default();
+        env.cost_estimate().budget().reset_unlimited();
+        env.mock_all_auths();
+        let id = env.register(ZkContract, ());
+        let client = ZkContractClient::new(&env, &id);
+        let admin = soroban_sdk::Address::generate(&env);
+        let bytes = circuit_test_vk_bytes(&env);
+
+        let deposit = soroban_sdk::Symbol::new(&env, "deposit");
+        let withdraw = soroban_sdk::Symbol::new(&env, "withdraw");
+        client.set_circuit_vk(&admin, &deposit, &bytes);
+        client.set_circuit_vk(&admin, &withdraw, &bytes);
+
+        env.as_contract(&id, || {
+            let store = env.storage().persistent();
+            assert!(store.has(&vk::VkStorageKey::CircuitVkMeta(deposit.clone())));
+            assert!(store.has(&vk::VkStorageKey::CircuitVkMeta(withdraw.clone())));
+            // The unnamespaced layout is untouched by `set_circuit_vk`.
+            assert!(!store.has(&vk::VkStorageKey::VkMeta));
+            assert_eq!(
+                vk::load_vk_for_circuit(&env, deposit).unwrap(),
+                vk::load_vk_for_circuit(&env, withdraw).unwrap()
+            );
+        });
+    }
+
+    #[test]
+    fn verify_circuit_proof_fails_closed_without_a_key_for_that_circuit() {
+        let env = Env::default();
+        env.cost_estimate().budget().reset_unlimited();
+        env.mock_all_auths();
+        let id = env.register(ZkContract, ());
+        let client = ZkContractClient::new(&env, &id);
+        let admin = soroban_sdk::Address::generate(&env);
+        let bytes = circuit_test_vk_bytes(&env);
+
+        // Only `deposit` has a key.
+        let deposit = soroban_sdk::Symbol::new(&env, "deposit");
+        client.set_circuit_vk(&admin, &deposit, &bytes);
+
+        let proof = Bytes::from_array(&env, &[0u8; 256]);
+        let inputs = soroban_sdk::vec![&env, U256::from_u128(&env, 1)];
+
+        // An unregistered circuit can never borrow another circuit's key.
+        let other = soroban_sdk::Symbol::new(&env, "withdraw");
+        assert_eq!(
+            client.try_verify_circuit_proof(&other, &proof, &inputs, &false),
+            Err(Ok(ZkContractError::StorageError))
+        );
+
+        // The registered circuit does load its key, so it reaches the proof
+        // deserializer (an all-zero proof is not a valid encoding).
+        assert_eq!(
+            client.try_verify_circuit_proof(&deposit, &proof, &inputs, &false),
+            Err(Ok(ZkContractError::DeserializationError))
+        );
+
+        // The default namespace still has no key: `verify_proof` stays separate.
+        assert_eq!(
+            client.try_verify_proof(&proof, &inputs, &false),
+            Err(Ok(ZkContractError::StorageError))
+        );
+    }
+
+    #[test]
+    fn verify_circuit_proof_rejects_invalid_public_input_before_pairing() {
+        let env = Env::default();
+        env.cost_estimate().budget().reset_unlimited();
+        env.mock_all_auths();
+        let id = env.register(ZkContract, ());
+        let client = ZkContractClient::new(&env, &id);
+        let admin = soroban_sdk::Address::generate(&env);
+        let circuit = soroban_sdk::Symbol::new(&env, "transfer_2x2");
+        client.set_circuit_vk(&admin, &circuit, &circuit_test_vk_bytes(&env));
+
+        // Well-formed 256-byte proof, public input far above the BN254 modulus.
+        use vk::{G1_GENERATOR, G2_GENERATOR};
+        let mut proof = Bytes::new(&env);
+        proof.extend_from_array(&pairing::g1_to_bytes(&G1_GENERATOR));
+        proof.extend_from_array(&G2_GENERATOR.to_bytes());
+        proof.extend_from_array(&pairing::g1_to_bytes(&G1_GENERATOR));
+        let too_big = U256::from_be_bytes(&env, &Bytes::from_array(&env, &[0xFFu8; 32]));
+        let inputs = soroban_sdk::vec![&env, too_big];
+
+        assert_eq!(
+            client.try_verify_circuit_proof(&circuit, &proof, &inputs, &false),
+            Err(Ok(ZkContractError::InvalidFieldElement))
+        );
+    }
+
+    #[test]
+    fn set_circuit_vk_requires_admin_authorization() {
+        let env = Env::default();
+        env.cost_estimate().budget().reset_unlimited();
+        let id = env.register(ZkContract, ());
+        let client = ZkContractClient::new(&env, &id);
+        let admin = soroban_sdk::Address::generate(&env);
+
+        // No `mock_all_auths`: the admin's signature is required.
+        let circuit = soroban_sdk::Symbol::new(&env, "deposit");
+        let result = client.try_set_circuit_vk(&admin, &circuit, &circuit_test_vk_bytes(&env));
+        assert!(result.is_err(), "set_circuit_vk must require auth");
+    }
+
+    #[test]
+    fn set_circuit_vk_rejects_malformed_key_bytes() {
+        let env = Env::default();
+        env.cost_estimate().budget().reset_unlimited();
+        env.mock_all_auths();
+        let id = env.register(ZkContract, ());
+        let client = ZkContractClient::new(&env, &id);
+        let admin = soroban_sdk::Address::generate(&env);
+
+        let circuit = soroban_sdk::Symbol::new(&env, "deposit");
+        let junk = Bytes::from_array(&env, &[0xABu8; 16]);
+        assert_eq!(
+            client.try_set_circuit_vk(&admin, &circuit, &junk),
+            Err(Ok(ZkContractError::DeserializationError))
+        );
     }
 }
