@@ -13,7 +13,11 @@ export function useFocusTrap(isActive: boolean) {
     const lastElement = focusableElements[focusableElements.length - 1];
 
     if (!firstElement) return;
-    
+
+    // Remember which element held focus before the trap opened so it can be
+    // restored when the trap is deactivated or the component unmounts.
+    const previouslyFocused = document.activeElement as HTMLElement | null;
+
     // Focus first element when trap becomes active
     firstElement.focus();
 
@@ -38,6 +42,10 @@ export function useFocusTrap(isActive: boolean) {
     return () => {
       if (ref.current) {
         ref.current.removeEventListener('keydown', handleKeyDown);
+      }
+      // Restore focus to the element that was active before the trap opened.
+      if (previouslyFocused && typeof previouslyFocused.focus === 'function') {
+        previouslyFocused.focus();
       }
     };
   }, [isActive]);
