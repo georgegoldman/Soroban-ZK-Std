@@ -1,0 +1,230 @@
+{
+  "generators": {
+    "address": 1,
+    "nonce": 0,
+    "mux_id": 0
+  },
+  "auth": [
+    []
+  ],
+  "ledger": {
+    "protocol_version": 29,
+    "sequence_number": 0,
+    "timestamp": 0,
+    "network_id": "0000000000000000000000000000000000000000000000000000000000000000",
+    "base_reserve": 0,
+    "min_persistent_entry_ttl": 4096,
+    "min_temp_entry_ttl": 16,
+    "max_entry_ttl": 6312000,
+    "ledger_entries": [
+      {
+        "entry": {
+          "last_modified_ledger_seq": 0,
+          "data": {
+            "contract_data": {
+              "ext": "v0",
+              "contract": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM",
+              "key": {
+                "vec": [
+                  {
+                    "symbol": "Tree"
+                  },
+                  {
+                    "u32": 1
+                  }
+                ]
+              },
+              "durability": "persistent",
+              "val": {
+                "map": [
+                  {
+                    "key": {
+                      "symbol": "current_root_index"
+                    },
+                    "val": {
+                      "u32": 1
+                    }
+                  },
+                  {
+                    "key": {
+                      "symbol": "filled_subtrees"
+                    },
+                    "val": {
+                      "vec": [
+                        {
+                          "u256": "4096"
+                        },
+                        {
+                          "u256": "5393189444784200729208685178821007265847622948414524332097182284447052112058"
+                        },
+                        {
+                          "u256": "10982809423576617551848506345935255302380485836915081591260780974119380736671"
+                        },
+                        {
+                          "u256": "595043672389508830053252408294075163655506624825705130810110855675865805047"
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "key": {
+                      "symbol": "next_index"
+                    },
+                    "val": {
+                      "u64": "1"
+                    }
+                  },
+                  {
+                    "key": {
+                      "symbol": "roots"
+                    },
+                    "val": {
+                      "vec": [
+                        {
+                          "u256": "3194742752642076981498085075891774320562765689710698975177634062718354933413"
+                        },
+                        {
+                          "u256": "38826728457779825481586472466578401158104202552764165024688083972253667760"
+                        },
+                        {
+                          "u256": "0"
+                        },
+                        {
+                          "u256": "0"
+                        },
+                        {
+                          "u256": "0"
+                        },
+                        {
+                          "u256": "0"
+                        },
+                        {
+                          "u256": "0"
+                        },
+                        {
+                          "u256": "0"
+                        },
+                        {
+                          "u256": "0"
+                        },
+                        {
+                          "u256": "0"
+                        },
+                        {
+                          "u256": "0"
+                        },
+                        {
+                          "u256": "0"
+                        },
+                        {
+                          "u256": "0"
+                        },
+                        {
+                          "u256": "0"
+                        },
+                        {
+                          "u256": "0"
+                        },
+                        {
+                          "u256": "0"
+                        },
+                        {
+                          "u256": "0"
+                        },
+                        {
+                          "u256": "0"
+                        },
+                        {
+                          "u256": "0"
+                        },
+                        {
+                          "u256": "0"
+                        },
+                        {
+                          "u256": "0"
+                        },
+                        {
+                          "u256": "0"
+                        },
+                        {
+                          "u256": "0"
+                        },
+                        {
+                          "u256": "0"
+                        },
+                        {
+                          "u256": "0"
+                        },
+                        {
+                          "u256": "0"
+                        },
+                        {
+                          "u256": "0"
+                        },
+                        {
+                          "u256": "0"
+                        },
+                        {
+                          "u256": "0"
+                        },
+                        {
+                          "u256": "0"
+                        },
+                        {
+                          "u256": "0"
+                        },
+                        {
+                          "u256": "0"
+                        }
+                      ]
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          "ext": "v0"
+        },
+        "live_until": 518400
+      },
+      {
+        "entry": {
+          "last_modified_ledger_seq": 0,
+          "data": {
+            "contract_data": {
+              "ext": "v0",
+              "contract": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM",
+              "key": "ledger_key_contract_instance",
+              "durability": "persistent",
+              "val": {
+                "contract_instance": {
+                  "executable": {
+                    "wasm": "a41146d7d116b29faf18d228425fa97194e16df1d4f3e5d4f51c58ca557fcc6d"
+                  },
+                  "storage": null
+                }
+              }
+            }
+          },
+          "ext": "v0"
+        },
+        "live_until": 518400
+      },
+      {
+        "entry": {
+          "last_modified_ledger_seq": 0,
+          "data": {
+            "contract_code": {
+              "ext": "v0",
+              "hash": "a41146d7d116b29faf18d228425fa97194e16df1d4f3e5d4f51c58ca557fcc6d",
+              "code": "746573745f636f6e74726163745f666f725f636f6e74726163745f69645f4341414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414144324b4d"
+            }
+          },
+          "ext": "v0"
+        },
+        "live_until": 518400
+      }
+    ]
+  },
+  "events": []
+}

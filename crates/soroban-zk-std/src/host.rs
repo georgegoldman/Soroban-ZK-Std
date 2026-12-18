@@ -357,6 +357,7 @@ fn g1_msm_software(points: &[G1Affine], scalars: &[u256]) -> Result<G1Affine, Zk
 
 /// Decodes a 64-byte host result, accepting the all-zero encoding for the
 /// identity point that the CAP-0074 precompile returns for a zero-MSM.
+#[cfg(not(feature = "software-fallback"))]
 fn g1_from_host_msm_result(bytes: &[u8; 64]) -> Result<G1Affine, ZkError> {
     if bytes.iter().all(|&b| b == 0) {
         return Ok(G1Affine {
