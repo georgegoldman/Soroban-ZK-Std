@@ -119,8 +119,8 @@ fn test_kat_negation() {
 }
 
 /// Known-Answer Tests for Inversion.
-/// Reference vectors are sourced from the `arkworks` (specifically `ark-bn254` crate)
-/// PrimeField implementation of Fr arithmetic.
+/// Reference vectors are sourced from `ark-bn254` and independently verified with Python:
+/// `R = 0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001; pow(a, -1, R)`
 #[test]
 fn test_kat_inversion() {
     let cases = [
@@ -134,20 +134,24 @@ fn test_kat_inversion() {
         ),
         (R_MINUS_1, R_MINUS_1),
         (
+            R_MINUS_2,
+            u256::from_words(
+                0x183227397098d014dc2822db40c0ac2e_u128,
+                0x9419f4243cdcb848a1f0fac9f8000000_u128,
+            ),
+        ),
+        (
+            R_MINUS_5,
+            u256::from_words(
+                0x1d08fbde871dc67f6e96903a4db401d1_u128,
+                0x7e858b5eaf6f438a5bedf9bf2999999a_u128,
+            ),
+        ),
+        (
             u256::from(0x1234567890abcdef_u64),
             u256::from_words(
                 0x10923cb71bd18e57fcf2078c4fc44604_u128,
                 0x39172fe785f45ea4c6c58a411c2216bb_u128,
-            ),
-        ),
-        (
-            u256::from_words(
-                0x30644e72e131a029b85045b68181585d_u128,
-                0x2833e84879b9709143e1f593f0000000_u128,
-            ),
-            u256::from_words(
-                0x30644e72e131a029b85045b68181585d_u128,
-                0x2833e84879b9709143e1f593f0000000_u128,
             ),
         ),
     ];
@@ -158,11 +162,32 @@ fn test_kat_inversion() {
 }
 
 /// Known-Answer Tests for Exponentiation/Power.
-/// Reference vectors are sourced from the `arkworks` (specifically `ark-bn254` crate)
-/// PrimeField implementation of Fr arithmetic.
+/// Reference vectors are sourced from `ark-bn254` and independently verified with Python:
+/// `R = 0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001; pow(a, exp, R)`
 #[test]
 fn test_kat_power() {
     let cases = [
+        // Edge cases for base 0 with exponents 0, 1, 2, r - 1
+        (u256::from(0u8), u256::from(0u8), u256::from(1u8)),
+        (u256::from(0u8), u256::from(1u8), u256::from(0u8)),
+        (u256::from(0u8), u256::from(2u8), u256::from(0u8)),
+        (u256::from(0u8), R_MINUS_1, u256::from(0u8)),
+        // Edge cases for base 1 with exponents 0, 1, 2, r - 1
+        (u256::from(1u8), u256::from(0u8), u256::from(1u8)),
+        (u256::from(1u8), u256::from(1u8), u256::from(1u8)),
+        (u256::from(1u8), u256::from(2u8), u256::from(1u8)),
+        (u256::from(1u8), R_MINUS_1, u256::from(1u8)),
+        // Edge cases for base r - 1 with exponents 0, 1, 2, r - 1
+        (R_MINUS_1, u256::from(0u8), u256::from(1u8)),
+        (R_MINUS_1, u256::from(1u8), R_MINUS_1),
+        (R_MINUS_1, u256::from(2u8), u256::from(1u8)),
+        (R_MINUS_1, R_MINUS_1, u256::from(1u8)),
+        // Edge cases for base r - 2 with exponents 0, 1, 2, r - 1
+        (R_MINUS_2, u256::from(0u8), u256::from(1u8)),
+        (R_MINUS_2, u256::from(1u8), R_MINUS_2),
+        (R_MINUS_2, u256::from(2u8), u256::from(4u8)),
+        (R_MINUS_2, R_MINUS_1, u256::from(1u8)),
+        // Additional non-trivial vectors
         (u256::from(2u8), u256::from(0u8), u256::from(1u8)),
         (u256::from(2u8), u256::from(1u8), u256::from(2u8)),
         (u256::from(2u8), u256::from(2u8), u256::from(4u8)),
