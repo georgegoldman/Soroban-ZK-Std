@@ -58,6 +58,7 @@ export {
 
 export {
   ZK_VERIFICATION_TOPIC,
+  ZK_VERIFICATION_EVENT_SCHEMA_VERSION,
   ZK_VERIFICATION_STAGES,
   type ZkVerificationStage,
   type ZkFailureContext,

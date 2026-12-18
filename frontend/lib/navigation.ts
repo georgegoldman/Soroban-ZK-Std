@@ -31,6 +31,7 @@ export const navigation: NavItem[] = [
   {
     title: "Math & Cryptography",
     children: [
+      { title: "Notation & LaTeX Conventions", href: "/docs/notation-and-latex-conventions" },
       { title: "Non-Native Math", href: "/docs/non-native-math" },
       { title: "Polynomial Operations", href: "/docs/polynomial-operations" },
       { title: "Poseidon2", href: "/docs/poseidon2" },
