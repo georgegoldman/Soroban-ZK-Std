@@ -780,11 +780,57 @@ impl Poseidon2Sponge {
 
 // ── Transcript ────────────────────────────────────────────────────────────────
 
-/// A Fiat-Shamir transcript backed by a Poseidon2 sponge.
+/// A Fiat-Shamir transcript backed by a [`Poseidon2Sponge`].
 ///
-/// Each `absorb` updates the sponge state; each `challenge` squeezes
-/// a fresh field element. The sponge is reset between absorb/challenge
-/// calls to ensure independent challenges.
+/// Each absorb call updates the internal sponge state, and each
+/// [`challenge`](Self::challenge) call finalizes and squeezes a fresh
+/// challenge scalar from the current state.
+///
+/// # Statefulness & Thread Safety
+///
+/// `Transcript` is **stateful** and **not thread-safe** for concurrent shared
+/// access: every operation mutates the underlying Poseidon2 sponge in place
+/// via `&mut self` with no internal synchronization. Prover and verifier must
+/// absorb elements in the exact same order to derive identical challenges.
+///
+/// # Output Domain
+///
+/// Every call to [`challenge`](Self::challenge) returns a canonical BN254
+/// scalar field element (`Fr`) in `[0, r)`, where `r` is
+/// [`Bn254::FR_MODULUS`](crate::Bn254::FR_MODULUS).
+///
+/// # Examples
+///
+/// A two-round Fiat-Shamir challenge flow:
+///
+/// ```
+/// use ethnum::u256;
+/// use soroban_zk_core::poseidon2::Transcript;
+/// use soroban_zk_core::{Bn254, G1Affine};
+///
+/// let mut transcript = Transcript::new();
+///
+/// // Round 1: absorb a G1 commitment point and a public scalar, then squeeze.
+/// let commitment_1 = G1Affine {
+///     x: u256::from(1u8),
+///     y: u256::from(2u8),
+/// };
+/// transcript.absorb_point(&commitment_1);
+/// transcript.absorb_scalar(u256::from(42u8));
+/// let c1 = transcript.challenge();
+/// assert!(c1 < Bn254::FR_MODULUS);
+///
+/// // Round 2: absorb a second commitment and scalar, then squeeze a fresh challenge.
+/// let commitment_2 = G1Affine {
+///     x: u256::from(3u8),
+///     y: u256::from(4u8),
+/// };
+/// transcript.absorb_point(&commitment_2);
+/// transcript.absorb_scalar(u256::from(99u8));
+/// let c2 = transcript.challenge();
+/// assert!(c2 < Bn254::FR_MODULUS);
+/// assert_ne!(c1, c2);
+/// ```
 pub struct Transcript {
     sponge: Poseidon2Sponge,
 }
@@ -803,17 +849,21 @@ impl Transcript {
         }
     }
 
-    /// Absorb a scalar field element.
+    /// Absorb a BN254 scalar field element into the transcript state.
     pub fn absorb_scalar(&mut self, s: u256) {
         self.sponge.absorb(&[s]);
     }
 
-    /// Absorb an affine G1 point (x, y coordinates).
+    /// Absorb an affine G1 point's `(x, y)` coordinates into the transcript state.
     pub fn absorb_point(&mut self, p: &crate::G1Affine) {
         self.sponge.absorb(&[p.x, p.y]);
     }
 
-    /// Produce the next challenge scalar in `[0, r)`.
+    /// Squeeze the next challenge scalar in the BN254 `Fr` output domain `[0, r)`,
+    /// where `r` is [`Bn254::FR_MODULUS`](crate::Bn254::FR_MODULUS).
+    ///
+    /// Mutates the internal sponge state so subsequent calls yield independent
+    /// challenges.
     pub fn challenge(&mut self) -> u256 {
         self.sponge.squeeze()
     }
