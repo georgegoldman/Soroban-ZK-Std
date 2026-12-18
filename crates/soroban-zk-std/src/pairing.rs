@@ -249,4 +249,47 @@ mod tests {
             "pairing_check should reject (0, 0) as invalid G2 point"
         );
     }
+
+    #[test]
+    fn test_g2_affine_to_bytes_length_and_eip197_layout() {
+        let g2 = G2Affine::generator();
+        let bytes = g2.to_bytes();
+
+        // CAP-0074 / EIP-197 G2 encoding is 128 bytes
+        assert_eq!(bytes.len(), 128);
+
+        // EIP-197 ordering: x.c1 || x.c0 || y.c1 || y.c0 (each 32-byte big-endian)
+        let expected_x1 = u256::from_str_radix(
+            "198e9393920d483a7260bfb731fb5d25f1aa493335a9e71297e485b7aef312c2",
+            16,
+        )
+        .unwrap()
+        .to_be_bytes();
+        let expected_x0 = u256::from_str_radix(
+            "1800deef121f1e76426a00665e5c4479674322d4f75edadd46debd5cd992f6ed",
+            16,
+        )
+        .unwrap()
+        .to_be_bytes();
+        let expected_y1 = u256::from_str_radix(
+            "090689d0585ff075ec9e99ad690c3395bc4b313370b38ef355acdadcd122975b",
+            16,
+        )
+        .unwrap()
+        .to_be_bytes();
+        let expected_y0 = u256::from_str_radix(
+            "12c85ea5db8c6deb4aab71808dcb408fe3d1e7690c43d37b4ce6cc0166fa7daa",
+            16,
+        )
+        .unwrap()
+        .to_be_bytes();
+
+        assert_eq!(&bytes[0..32], &expected_x1, "bytes 0..32 must be X.c1");
+        assert_eq!(&bytes[32..64], &expected_x0, "bytes 32..64 must be X.c0");
+        assert_eq!(&bytes[64..96], &expected_y1, "bytes 64..96 must be Y.c1");
+        assert_eq!(&bytes[96..128], &expected_y0, "bytes 96..128 must be Y.c0");
+
+        // Cross-check against host::g2_to_host_bytes
+        assert_eq!(bytes, crate::host::g2_to_host_bytes(&g2));
+    }
 }
