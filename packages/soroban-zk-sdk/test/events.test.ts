@@ -5,6 +5,7 @@ import {
   isZkVerificationEvent,
   parseZkVerificationEvent,
   parseZkVerificationEvents,
+  ZK_VERIFICATION_EVENT_SCHEMA_VERSION,
   ZkContractError,
   ZkSdkError,
 } from "../src/index.js";
@@ -47,15 +48,31 @@ function expectInvalid(fn: () => unknown, message?: RegExp): void {
   if (message) expect((thrown as ZkSdkError).message).toMatch(message);
 }
 
+function patchMapField(valueXdr: string, key: string, newVal: xdr.ScVal): xdr.ScVal {
+  const v = xdr.ScVal.fromXDR(valueXdr, "base64");
+  for (const entry of v.map() ?? []) {
+    if (entry.key().sym().toString() === key) {
+      entry.val(newVal);
+    }
+  }
+  return v;
+}
+
 describe("parseZkVerificationEvent", () => {
-  it("decodes the success event the contract published for a verified proof", () => {
+  it("decodes the schema v1 success event the contract published for a verified proof", () => {
     const decoded = parseZkVerificationEvent(g16.contractSuccessEvent);
     expect(decoded).toEqual({
+      schemaVersion: ZK_VERIFICATION_EVENT_SCHEMA_VERSION,
       success: true,
       proofSystem: "groth16",
       publicInputsCount: 1,
       proofLength: 256,
       antiReplay: false,
+      antiReplayHit: false,
+      stage: "None",
+      errorCode: null,
+      cycleCost: 25_600_000n,
+      pairingCount: 4,
       failure: null,
       context: null,
       meta: {},
@@ -64,15 +81,26 @@ describe("parseZkVerificationEvent", () => {
 
   it("decodes a success event with anti-replay on", () => {
     const decoded = parseZkVerificationEvent(ev("success"));
+    expect(decoded.schemaVersion).toBe(1);
     expect(decoded.success).toBe(true);
     expect(decoded.publicInputsCount).toBe(2);
     expect(decoded.antiReplay).toBe(true);
+    expect(decoded.antiReplayHit).toBe(false);
+    expect(decoded.stage).toBe("None");
+    expect(decoded.errorCode).toBeNull();
+    expect(decoded.cycleCost).toBe(26_000_000n);
+    expect(decoded.pairingCount).toBe(4);
   });
 
   it("decodes a deserialization failure with a byte offset", () => {
     const d = parseZkVerificationEvent(ev("deserialization_failure"));
+    expect(d.schemaVersion).toBe(1);
     expect(d.success).toBe(false);
     expect(d.proofLength).toBe(255);
+    expect(d.stage).toBe("ProofDeserialization");
+    expect(d.errorCode).toBe(ZkContractError.DeserializationError);
+    expect(d.cycleCost).toBe(26_400_000n);
+    expect(d.pairingCount).toBe(4);
     expect(d.failure).toEqual({
       errorType: "DeserializationError",
       contractError: ZkContractError.DeserializationError,
@@ -88,10 +116,13 @@ describe("parseZkVerificationEvent", () => {
     });
   });
 
-  it("decodes a pairing failure (no ZkContractError code)", () => {
+  it("decodes a pairing failure with VerificationFailed error code", () => {
     const d = parseZkVerificationEvent(ev("pairing_failure"));
+    expect(d.schemaVersion).toBe(1);
+    expect(d.stage).toBe("PairingCheck");
+    expect(d.errorCode).toBe(ZkContractError.VerificationFailed);
     expect(d.failure?.errorType).toBe("PairingCheckFailed");
-    expect(d.failure?.contractError).toBeUndefined();
+    expect(d.failure?.contractError).toBe(ZkContractError.VerificationFailed);
     expect(d.failure?.stage).toBe("PairingCheck");
     expect(d.failure?.additionalInfo?.contextInfo).toBe(
       "e(A,B) * e(-alpha,beta) * e(-acc,gamma) * e(-C,delta) != 1",
@@ -100,12 +131,15 @@ describe("parseZkVerificationEvent", () => {
 
   it("decodes replay, field-element and curve failures and the event context", () => {
     const replay = parseZkVerificationEvent(ev("replay_detected_with_context"));
+    expect(replay.antiReplayHit).toBe(true);
+    expect(replay.errorCode).toBe(ZkContractError.ReplayDetected);
     expect(replay.failure?.contractError).toBe(ZkContractError.ReplayDetected);
     expect(replay.failure?.stage).toBe("AntiReplayCheck");
     expect(replay.failure?.additionalInfo).toBeNull();
     expect(replay.context).toBe("nullifier already spent");
 
     const field = parseZkVerificationEvent(ev("invalid_field_element"));
+    expect(field.errorCode).toBe(ZkContractError.InvalidFieldElement);
     expect(field.failure?.contractError).toBe(ZkContractError.InvalidFieldElement);
     expect(field.failure?.stage).toBe("PublicInputsValidation");
     expect(field.failure?.additionalInfo?.invalidInputIndex).toBe(1);
@@ -130,12 +164,33 @@ describe("parseZkVerificationEvent", () => {
     expect(raw.meta.contractId).toBe(CONTRACT_ID);
   });
 
+  it("rejects an unknown schema_version clearly", () => {
+    const e = ev("success");
+    const v2 = patchMapField(e.value, "schema_version", xdr.ScVal.scvU32(2));
+    expectInvalid(
+      () => parseZkVerificationEvent({ topic: e.topic, value: v2 }),
+      /unsupported schema_version 2 \(supported: 1\)/,
+    );
+
+    const v0 = patchMapField(e.value, "schema_version", xdr.ScVal.scvU32(0));
+    expectInvalid(
+      () => parseZkVerificationEvent({ topic: e.topic, value: v0 }),
+      /unsupported schema_version 0 \(supported: 1\)/,
+    );
+  });
+
   it("rejects events whose topics disagree with the payload", () => {
     const e = ev("success");
-    const wrongSuccess = { topic: [e.topic[0], e.topic[1], xdr.ScVal.scvBool(false).toXDR("base64")], value: e.value };
+    const wrongSuccess = {
+      topic: [e.topic[0], e.topic[1], xdr.ScVal.scvBool(false).toXDR("base64")],
+      value: e.value,
+    };
     expectInvalid(() => parseZkVerificationEvent(wrongSuccess as never), /disagree/);
 
-    const wrongSystem = { topic: [e.topic[0], nativeToScVal("plonk", { type: "string" }).toXDR("base64"), e.topic[2]], value: e.value };
+    const wrongSystem = {
+      topic: [e.topic[0], nativeToScVal("plonk", { type: "string" }).toXDR("base64"), e.topic[2]],
+      value: e.value,
+    };
     expectInvalid(() => parseZkVerificationEvent(wrongSystem as never), /disagree/);
   });
 
@@ -145,49 +200,46 @@ describe("parseZkVerificationEvent", () => {
     expectInvalid(() => parseZkVerificationEvent({ topic: e.topic, value: "not-xdr!!" }), /base64/);
     expectInvalid(() => parseZkVerificationEvent({ topic: e.topic, value: xdr.ScVal.scvU32(1) }), /map/);
 
-    // A payload missing `proof_length`.
+    // A payload missing `proof_byte_length`.
     const m = xdr.ScVal.fromXDR(e.value, "base64");
-    const trimmed = xdr.ScVal.scvMap((m.map() ?? []).filter((x) => x.key().sym().toString() !== "proof_length"));
-    expectInvalid(() => parseZkVerificationEvent({ topic: e.topic, value: trimmed }), /proof_length/);
-
-    // An unknown failure stage.
-    const f = xdr.ScVal.fromXDR(ev("pairing_failure").value, "base64");
-    const patched = xdr.ScVal.fromXDR(
-      f.toXDR("base64"),
-      "base64",
+    const trimmed = xdr.ScVal.scvMap(
+      (m.map() ?? []).filter((x) => x.key().sym().toString() !== "proof_byte_length"),
     );
-    for (const entry of patched.map() ?? []) {
-      if (entry.key().sym().toString() !== "failure_details") continue;
-      for (const inner of entry.val().map() ?? []) {
-        if (inner.key().sym().toString() === "failure_stage") {
-          inner.val(xdr.ScVal.scvVec([xdr.ScVal.scvSymbol("Teleport")]));
-        }
-      }
-    }
+    expectInvalid(() => parseZkVerificationEvent({ topic: e.topic, value: trimmed }), /proof_byte_length/);
+
+    // An unknown stage.
+    const patched = patchMapField(
+      ev("pairing_failure").value,
+      "stage",
+      nativeToScVal("Teleport", { type: "string" }),
+    );
     expectInvalid(
       () => parseZkVerificationEvent({ topic: ev("pairing_failure").topic, value: patched }),
-      /unknown failure_stage "Teleport"/,
+      /unknown stage "Teleport"/,
     );
   });
 
-  it("rejects success == true with failure details present", () => {
+  it("rejects success == true with failure fields present", () => {
     const fail = ev("pairing_failure");
-    const v = xdr.ScVal.fromXDR(fail.value, "base64");
-    for (const entry of v.map() ?? []) {
-      if (entry.key().sym().toString() === "success") entry.val(xdr.ScVal.scvBool(true));
-    }
+    const v = patchMapField(fail.value, "success", xdr.ScVal.scvBool(true));
     const topic = [fail.topic[0], fail.topic[1], xdr.ScVal.scvBool(true).toXDR("base64")] as string[];
-    expectInvalid(() => parseZkVerificationEvent({ topic, value: v }), /failure_details/);
+    expectInvalid(() => parseZkVerificationEvent({ topic, value: v }), /failure fields/);
   });
 });
 
 describe("parseZkVerificationEvents", () => {
   const legacy = {
-    topic: [nativeToScVal("legacy", { type: "string" }).toXDR("base64"), nativeToScVal("zk", { type: "string" }).toXDR("base64")],
+    topic: [
+      nativeToScVal("legacy", { type: "string" }).toXDR("base64"),
+      nativeToScVal("zk", { type: "string" }).toXDR("base64"),
+    ],
     value: nativeToScVal("ok", { type: "string" }).toXDR("base64"),
   };
   const telemetry = {
-    topic: [xdr.ScVal.scvSymbol("zk_verify").toXDR("base64"), xdr.ScVal.scvSymbol("groth16").toXDR("base64")],
+    topic: [
+      xdr.ScVal.scvSymbol("zk_verify").toXDR("base64"),
+      xdr.ScVal.scvSymbol("groth16").toXDR("base64"),
+    ],
     value: xdr.ScVal.scvU32(1).toXDR("base64"),
   };
 
