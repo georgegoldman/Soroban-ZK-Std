@@ -365,6 +365,137 @@ mod tests {
         );
     }
 
+    #[cfg(not(target_family = "wasm"))]
+    fn fq_to_u256(fq: ark_bn254::Fq) -> u256 {
+        use ark_ff::{BigInteger, PrimeField};
+        let bytes = fq.into_bigint().to_bytes_be();
+        let mut buf = [0u8; 32];
+        buf.copy_from_slice(&bytes);
+        u256::from_be_bytes(buf)
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn random_valid_g1_points_round_trip_through_host_bytes() {
+        use ark_bn254::G1Projective as ArkG1Proj;
+        use ark_ec::CurveGroup;
+        use ark_std::rand::{rngs::StdRng, SeedableRng};
+        use ark_std::UniformRand;
+
+        let mut rng = StdRng::seed_from_u64(0x6731_5f72_6f75_6e64);
+        for _ in 0..32 {
+            let p = ArkG1Proj::rand(&mut rng).into_affine();
+            let g1 = G1Affine {
+                x: fq_to_u256(p.x),
+                y: fq_to_u256(p.y),
+            };
+            let bytes = g1_to_host_bytes(&g1);
+            assert_eq!(bytes.len(), HOST_G1_SIZE);
+            assert_eq!(g1_from_host_bytes(&bytes), Ok(g1));
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn random_valid_g2_points_round_trip_through_host_bytes() {
+        use ark_bn254::G2Projective as ArkG2Proj;
+        use ark_ec::CurveGroup;
+        use ark_std::rand::{rngs::StdRng, SeedableRng};
+        use ark_std::UniformRand;
+
+        let mut rng = StdRng::seed_from_u64(0x6732_5f72_6f75_6e64);
+        for _ in 0..16 {
+            let p = ArkG2Proj::rand(&mut rng).into_affine();
+            let g2 = G2Affine {
+                x: (fq_to_u256(p.x.c0), fq_to_u256(p.x.c1)),
+                y: (fq_to_u256(p.y.c0), fq_to_u256(p.y.c1)),
+            };
+            let bytes = g2_to_host_bytes(&g2);
+            assert_eq!(bytes.len(), HOST_G2_SIZE);
+            assert_eq!(g2_from_host_bytes(&bytes), Ok(g2));
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn random_valid_fr_scalars_round_trip_through_host_bytes() {
+        use ark_bn254::Fr as ArkFr;
+        use ark_ff::{BigInteger, PrimeField};
+        use ark_std::rand::{rngs::StdRng, SeedableRng};
+        use ark_std::UniformRand;
+
+        // Edge cases: 0 and 1
+        for raw in [u256::from(0u8), u256::from(1u8)] {
+            let fr = Fr::safe_from(raw).unwrap();
+            let bytes = fr_to_host_bytes(&fr);
+            assert_eq!(bytes.len(), HOST_FR_SIZE);
+            assert_eq!(fr_from_host_bytes(&bytes), Ok(fr));
+        }
+
+        let mut rng = StdRng::seed_from_u64(0x6672_5f72_6f75_6e64);
+        for _ in 0..64 {
+            let s = ArkFr::rand(&mut rng);
+            let s_bytes = s.into_bigint().to_bytes_be();
+            let mut buf = [0u8; 32];
+            buf.copy_from_slice(&s_bytes);
+            let fr = Fr::safe_from(u256::from_be_bytes(buf)).unwrap();
+            let bytes = fr_to_host_bytes(&fr);
+            assert_eq!(bytes.len(), HOST_FR_SIZE);
+            assert_eq!(fr_from_host_bytes(&bytes), Ok(fr));
+        }
+    }
+
+    #[test]
+    fn from_host_bytes_rejects_off_curve_points() {
+        // Off-curve G1: (1, 3) does not satisfy y^2 = x^3 + 3 (9 != 4).
+        let off_g1 = G1Affine {
+            x: u256::from(1u8),
+            y: u256::from(3u8),
+        };
+        assert_eq!(
+            g1_from_host_bytes(&g1_to_host_bytes(&off_g1)),
+            Err(ZkError::DeserializationError)
+        );
+
+        // Perturbed valid G1 point (flipping LSB of y takes it off-curve).
+        let mut perturbed_g1 = g1_to_host_bytes(&g1_generator());
+        perturbed_g1[HOST_G1_SIZE - 1] ^= 1;
+        assert_eq!(
+            g1_from_host_bytes(&perturbed_g1),
+            Err(ZkError::DeserializationError)
+        );
+
+        // Off-curve G1 with coordinates >= Fq modulus.
+        assert_eq!(
+            g1_from_host_bytes(&[0xff; HOST_G1_SIZE]),
+            Err(ZkError::DeserializationError)
+        );
+
+        // Off-curve G2: (1, 0), (1, 0) is not on the twist curve.
+        let off_g2 = G2Affine {
+            x: (u256::from(1u8), u256::from(0u8)),
+            y: (u256::from(1u8), u256::from(0u8)),
+        };
+        assert_eq!(
+            g2_from_host_bytes(&g2_to_host_bytes(&off_g2)),
+            Err(ZkError::DeserializationError)
+        );
+
+        // Perturbed valid G2 point (flipping LSB of y.c0 takes it off-curve).
+        let mut perturbed_g2 = g2_to_host_bytes(&g2_generator());
+        perturbed_g2[HOST_G2_SIZE - 1] ^= 1;
+        assert_eq!(
+            g2_from_host_bytes(&perturbed_g2),
+            Err(ZkError::DeserializationError)
+        );
+
+        // Off-curve G2 with coordinates >= Fq modulus.
+        assert_eq!(
+            g2_from_host_bytes(&[0xff; HOST_G2_SIZE]),
+            Err(ZkError::DeserializationError)
+        );
+    }
+
     // --- Software fallback correctness ---------------------------------------
 
     #[cfg(not(target_family = "wasm"))]
