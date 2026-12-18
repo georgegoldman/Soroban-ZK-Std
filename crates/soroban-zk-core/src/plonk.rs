@@ -745,6 +745,106 @@ mod tests {
         );
     }
 
+    #[test]
+    fn linearization_pinned_numeric_vectors() {
+        // Expected values are independently computed by
+        // `crates/soroban-zk-core/tests/plonk_linearization_vectors.py`.
+
+        // Vector 1: `lin_fixture()` with `alpha = 3`.
+        {
+            let (proof, mut challenges, selectors, commits, domain) = lin_fixture();
+            challenges.alpha = u256::from(3u8);
+            let got = evaluate_linearization(&proof, &challenges, &selectors, &commits, &domain)
+                .expect("vector 1 should succeed");
+            let expected = u256::from_words(
+                0x00000000000000000000000000000000_u128,
+                0x000000000000000000000054c43a75a3_u128,
+            );
+            assert_eq!(got, expected);
+        }
+
+        // Vector 2: Tiny domain (n = 4, k1 = 2, k2 = 3) with modular subtraction
+        // wrap-around in `r_perm` and non-trivial `L1` inversion (15 / 4 mod Fr).
+        {
+            let mut proof = dummy_proof();
+            proof.wire_evaluations = [u256::from(1u8), u256::from(2u8), u256::from(3u8)];
+            proof.sigma_evaluations = [u256::from(10u8), u256::from(20u8)];
+            proof.z_omega_evaluation = u256::from(30u8);
+            let challenges = PlonkChallenges {
+                alpha: u256::from(5u8),
+                beta: u256::from(7u8),
+                gamma: u256::from(11u8),
+                zeta: u256::from(2u8),
+            };
+            let selectors = SelectorEvaluations {
+                q_l: u256::from(4u8),
+                q_r: u256::from(5u8),
+                q_o: u256::from(6u8),
+                q_m: u256::from(7u8),
+                q_c: u256::from(8u8),
+            };
+            let commits = CommitEvaluations {
+                z_zeta: u256::from(1u8),
+                s_sigma3_zeta: u256::from(50u8),
+            };
+            let domain = DomainParams {
+                n: 4,
+                k1: u256::from(2u8),
+                k2: u256::from(3u8),
+            };
+            let got = evaluate_linearization(&proof, &challenges, &selectors, &commits, &domain)
+                .expect("vector 2 should succeed");
+            let expected = u256::from_words(
+                0x0c19139cb84c680a6e14116da0605617_u128,
+                0x4a0cfa121e6e5c2450f87d64d4c2205c_u128,
+            );
+            assert_eq!(got, expected);
+        }
+
+        // Vector 3: Near-modulus 254-bit BN254 Fr elements (R - k) exercising
+        // full-width modular reduction, subtraction, and inversion.
+        {
+            let r = Bn254::FR_MODULUS;
+            let mut proof = dummy_proof();
+            proof.wire_evaluations = [
+                r - u256::from(1u8),
+                r - u256::from(2u8),
+                r - u256::from(3u8),
+            ];
+            proof.sigma_evaluations = [r - u256::from(5u8), r - u256::from(7u8)];
+            proof.z_omega_evaluation = r - u256::from(11u8);
+            let challenges = PlonkChallenges {
+                alpha: r - u256::from(13u8),
+                beta: r - u256::from(17u8),
+                gamma: r - u256::from(19u8),
+                zeta: r - u256::from(23u8),
+            };
+            let selectors = SelectorEvaluations {
+                q_l: r - u256::from(29u8),
+                q_r: r - u256::from(31u8),
+                q_o: r - u256::from(37u8),
+                q_m: r - u256::from(41u8),
+                q_c: r - u256::from(43u8),
+            };
+            let commits = CommitEvaluations {
+                z_zeta: r - u256::from(47u8),
+                s_sigma3_zeta: r - u256::from(53u8),
+            };
+            let domain = DomainParams {
+                n: 8,
+                k1: r - u256::from(59u8),
+                k2: r - u256::from(61u8),
+            };
+            let got = evaluate_linearization(&proof, &challenges, &selectors, &commits, &domain)
+                .expect("vector 3 should succeed");
+            let expected = u256::from_words(
+                0x00000000000000000000000000000000_u128,
+                0x000000000000000000007496f50d62be_u128,
+            );
+            assert_eq!(got, expected);
+        }
+    }
+
     // =========================================================================
     // KZG Evaluation Proof Tests
     // =========================================================================
