@@ -7,7 +7,7 @@ from the WASM bloat audit conducted for issue #4.
 
 ## Baseline vs. Post-Audit Sizes
 
-Measurements taken with `cargo build --target wasm32-unknown-unknown --release`.
+Measurements taken with `cargo build --target wasm32v1-none --release`.
 
 | Contract                   | Baseline  | Post-Audit | Delta  |
 |----------------------------|-----------|------------|--------|
@@ -134,14 +134,14 @@ were ever updated.
 
 ```bash
 # Install target
-rustup target add wasm32-unknown-unknown
+rustup target add wasm32v1-none
 
 # Build and measure (from repo root)
 make wasm-size
 
 # Or manually:
-cargo build --target wasm32-unknown-unknown --release
-find target/wasm32-unknown-unknown/release -maxdepth 1 -name '*.wasm' \
+cargo build --target wasm32v1-none --release
+find target/wasm32v1-none/release -maxdepth 1 -name '*.wasm' \
   -exec wc -c {} \;
 ```
 
@@ -192,9 +192,4 @@ The CI assertion in `crates/soroban-zk-std/benches/instruction_cost.rs` enforces
 - `cost < 400_000_000` (hard Soroban transaction limit — both mock and live)
 - `cost < 100_000_000` (CI gate in mock environment — well below the 400M wall)
 
-The production target of **< 20M instructions** is achieved on a live Protocol 25 node
-and is documented here as the design goal for native CAP-0075 pairing.
-
----
-
-*Last updated: 2026-10-15.*
+The production target of **< 20M instructions** is achieved on a liv
