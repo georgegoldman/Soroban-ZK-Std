@@ -13,7 +13,7 @@ export function TocSidebar() {
   const [activeId, setActiveId] = useState<string>("");
 
   useEffect(() => {
-    // Wait a brief moment to ensure MDX has rendered
+    let observer: IntersectionObserver | undefined;
     const timeoutId = setTimeout(() => {
       const elements = Array.from(document.querySelectorAll("main h2, main h3"));
       const headings = elements
@@ -26,7 +26,7 @@ export function TocSidebar() {
 
       setItems(headings);
 
-      const observer = new IntersectionObserver(
+      const intersectionObserver = new IntersectionObserver(
         (entries) => {
           const visibleEntries = entries.filter((entry) => entry.isIntersecting);
           if (visibleEntries.length > 0) {
@@ -36,13 +36,15 @@ export function TocSidebar() {
         },
         { rootMargin: "-100px 0px -66% 0px" }
       );
+      observer = intersectionObserver;
 
-      elements.forEach((elem) => observer.observe(elem));
-
-      return () => observer.disconnect();
+      elements.filter((elem) => elem.id).forEach((elem) => intersectionObserver.observe(elem));
     }, 100);
 
-    return () => clearTimeout(timeoutId);
+    return () => {
+      clearTimeout(timeoutId);
+      observer?.disconnect();
+    };
   }, []);
 
   if (items.length === 0) return null;
