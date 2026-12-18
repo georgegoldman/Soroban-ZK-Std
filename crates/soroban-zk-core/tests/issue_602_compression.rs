@@ -53,11 +53,9 @@ fn g1_compressed_matches_arkworks_generator_and_infinity() {
         local_infinity.to_compressed_bytes().as_slice(),
         infinity.as_slice()
     );
-    assert!(
-        ArkG1Affine::deserialize_compressed(infinity.as_slice())
-            .unwrap()
-            .is_zero()
-    );
+    assert!(ArkG1Affine::deserialize_compressed(infinity.as_slice())
+        .unwrap()
+        .is_zero());
     assert_eq!(
         G1Affine::from_compressed_bytes(&local_infinity.to_compressed_bytes()),
         Ok(local_infinity)
@@ -74,10 +72,7 @@ fn g1_compressed_rejects_noncanonical_and_reserved_flags() {
 
 #[test]
 fn fr_tonelli_shanks_handles_squares_and_nonresidues() {
-    assert_eq!(
-        Bn254::sqrt_fr(u256::from(0u8)),
-        Some(u256::from(0u8))
-    );
+    assert_eq!(Bn254::sqrt_fr(u256::from(0u8)), Some(u256::from(0u8)));
     let root = Bn254::sqrt_fr(u256::from(4u8)).unwrap();
     assert_eq!(Bn254::mul(root, root), u256::from(4u8));
 

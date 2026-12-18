@@ -1853,7 +1853,6 @@ impl Bn254 {
         (real, imag)
     }
 
-
     /// Multiplicative inverse in Fq², represented as (real, imaginary).
     /// The zero element maps to zero, matching invert_fq's zero convention.
     pub fn fq2_inv(a: (u256, u256)) -> (u256, u256) {
