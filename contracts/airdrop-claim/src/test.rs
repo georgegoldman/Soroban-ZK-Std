@@ -10,8 +10,8 @@ use ark_groth16::Groth16;
 use ark_relations::gr1cs::{ConstraintSynthesizer, ConstraintSystem};
 use ark_snark::SNARK;
 use ark_std::rand::{rngs::StdRng, SeedableRng};
-use soroban_sdk::testutils::{Address as _, Events as _};
-use soroban_sdk::{Address, Bytes, Env, U256};
+use soroban_sdk::testutils::{Address as _, Events as _, MockAuth, MockAuthInvoke};
+use soroban_sdk::{Address, Bytes, Env, IntoVal, U256};
 use soroban_zk_core::G1Affine;
 use soroban_zk_std::{vk_to_bytes, G2Affine, Groth16VerifyingKey};
 
@@ -511,4 +511,107 @@ fn init_requires_admin_auth() {
         client.try_merkle_root(),
         Err(Ok(AirdropError::NotInitialized))
     );
+}
+
+#[test]
+fn double_claim_with_same_nullifier_fails_even_for_different_recipient() {
+    let (env, admin, id) = setup();
+    let client = AirdropClaimClient::new(&env, &id);
+    let recipient = Address::generate(&env);
+    let other_recipient = Address::generate(&env);
+    let f = fixture(&env, &recipient);
+    client.init(&admin, &f.root, &f.vk_bytes);
+
+    client.claim(&f.proof, &f.nullifier, &recipient);
+    assert!(client.is_claimed(&f.nullifier));
+
+    // A second claim with the same nullifier fails regardless of recipient or proof.
+    assert_eq!(
+        client.try_claim(&f.proof, &f.nullifier, &other_recipient),
+        Err(Ok(AirdropError::AlreadyClaimed))
+    );
+    assert!(client.is_claimed(&f.nullifier));
+    assert_eq!(
+        env.events()
+            .all()
+            .filter_by_contract(&client.address)
+            .events()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn tampered_proof_fails_and_consumes_no_nullifier() {
+    let (env, admin, id) = setup();
+    let client = AirdropClaimClient::new(&env, &id);
+    let recipient = Address::generate(&env);
+    let f = fixture(&env, &recipient);
+    client.init(&admin, &f.root, &f.vk_bytes);
+
+    // Swap G1 points A (bytes 0..64) and C (bytes 192..256): both are valid BN254 G1
+    // points so deserialization succeeds, but the Groth16 pairing check must fail.
+    let mut raw = [0u8; PROOF_LEN as usize];
+    f.proof.copy_into_slice(&mut raw);
+    let mut tampered_raw = raw;
+    tampered_raw[..64].copy_from_slice(&raw[192..256]);
+    tampered_raw[192..256].copy_from_slice(&raw[..64]);
+    let tampered_proof = Bytes::from_array(&env, &tampered_raw);
+
+    assert_eq!(
+        client.try_claim(&tampered_proof, &f.nullifier, &recipient),
+        Err(Ok(AirdropError::InvalidProof))
+    );
+    assert!(!client.is_claimed(&f.nullifier));
+    assert_eq!(
+        env.events()
+            .all()
+            .filter_by_contract(&client.address)
+            .events()
+            .len(),
+        0
+    );
+
+    // Because the tampered proof did not consume the nullifier, the valid proof still succeeds.
+    client.claim(&f.proof, &f.nullifier, &recipient);
+    assert!(client.is_claimed(&f.nullifier));
+}
+
+#[test]
+fn non_admin_cannot_call_admin_init() {
+    let env = Env::default();
+    let id = env.register(AirdropClaim, ());
+    let client = AirdropClaimClient::new(&env, &id);
+    let admin = Address::generate(&env);
+    let non_admin = Address::generate(&env);
+    let recipient = Address::generate(&env);
+    let f = fixture(&env, &recipient);
+
+    // Authorizing as a non-admin does not satisfy `admin.require_auth()`.
+    env.mock_auths(&[MockAuth {
+        address: &non_admin,
+        invoke: &MockAuthInvoke {
+            contract: &id,
+            fn_name: "init",
+            args: (&admin, &f.root, &f.vk_bytes).into_val(&env),
+            sub_invokes: &[],
+        },
+    }]);
+    assert!(client.try_init(&admin, &f.root, &f.vk_bytes).is_err());
+    assert_eq!(
+        client.try_merkle_root(),
+        Err(Ok(AirdropError::NotInitialized))
+    );
+
+    // Once initialized by the real admin, a non-admin cannot re-initialize or overwrite state.
+    env.mock_all_auths();
+    client.init(&admin, &f.root, &f.vk_bytes);
+
+    let attacker_root = fr_to_host(&env, host_to_fr(&f.root) + ArkFr::from(1u64));
+    assert_eq!(
+        client.try_init(&non_admin, &attacker_root, &f.vk_bytes),
+        Err(Ok(AirdropError::AlreadyInitialized))
+    );
+    assert_eq!(client.admin(), admin);
+    assert_eq!(client.merkle_root(), f.root);
 }
