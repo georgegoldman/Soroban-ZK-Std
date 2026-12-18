@@ -158,7 +158,7 @@ jobs:
             "frontend/content/docs/integration-and-verification/cap0075-integration-guide.mdx"
             "frontend/content/docs/math-and-cryptography/polynomial-operations.mdx"
             "README.md"
-            "BENCHMARK.md"
+            "BENCHMARKS.md"
             "GAS.md"
             "WASM_SIZES.md"
           )
@@ -488,7 +488,7 @@ jobs:
             "frontend/content/docs/**/*.mdx" \
             "frontend/content/docs/**/*.md" \
             "README.md" \
-            "BENCHMARK.md" \
+            "BENCHMARKS.md" \
             "GAS.md" \
             "WASM_SIZES.md" \
             --no-progress || true
@@ -538,11 +538,11 @@ jobs:
         run: |
           echo "=== Checking benchmark docs are current ==="
 
-          if [ -f "BENCHMARK.md" ] && [ -d "crates/soroban-zk-core/benches" ]; then
+          if [ -f "BENCHMARKS.md" ] && [ -d "crates/soroban-zk-core/benches" ]; then
             bench_files=$(find crates/soroban-zk-core/benches -name "*.rs" | wc -l)
             if [ "$bench_files" -gt 0 ]; then
-              if ! grep -q "g1_ops\|instruction_cost\|benchmark" BENCHMARK.md; then
-                echo "⚠️  WARNING: BENCHMARK.md may be out of sync with bench files"
+              if ! grep -q "g1_ops\|instruction_cost\|benchmark" BENCHMARKS.md; then
+                echo "⚠️  WARNING: BENCHMARKS.md may be out of sync with bench files"
               fi
             fi
           fi
