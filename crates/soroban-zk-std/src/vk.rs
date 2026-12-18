@@ -894,6 +894,68 @@ mod tests {
         assert_eq!(vk_from_bytes(&e, &bytes).unwrap(), vk);
     }
 
+    // ── VK storage lifecycle (Issue #887) ───────────────────────────────────
+
+    /// Saving VK B after VK A must make `load_vk` return B, not A.
+    #[test]
+    fn save_vk_overwrites_previous_key() {
+        let e = env();
+        let id = e.register(crate::ZkContract, ());
+        e.as_contract(&id, || {
+            // VK A: two ic points.
+            let vk_a = vk_with_ic(2);
+            save_vk(&e, &vk_a.as_vk()).unwrap();
+
+            // VK B: three ic points — structurally distinct from A.
+            let vk_b = vk_with_ic(3);
+            save_vk(&e, &vk_b.as_vk()).unwrap();
+
+            let loaded = load_vk(&e).unwrap();
+            assert_eq!(
+                loaded, vk_b,
+                "load_vk must return the most recently saved key"
+            );
+            assert_ne!(
+                loaded.ic.len(),
+                vk_a.ic.len(),
+                "loaded key must not be VK A"
+            );
+        });
+    }
+
+    /// After `clear_vk`, `load_vk` must return `ZkError::StorageError`.
+    #[test]
+    fn load_vk_after_clear_vk_returns_storage_error() {
+        let e = env();
+        let id = e.register(crate::ZkContract, ());
+        e.as_contract(&id, || {
+            save_vk(&e, &vk_with_ic(2).as_vk()).unwrap();
+            // Sanity: key is readable before clearing.
+            assert!(load_vk(&e).is_ok());
+
+            clear_vk(&e);
+
+            assert_eq!(
+                load_vk(&e),
+                Err(ZkError::StorageError),
+                "load_vk must return StorageError after clear_vk"
+            );
+        });
+    }
+
+    /// `clear_vk` on an empty store must not panic.
+    #[test]
+    fn clear_vk_on_empty_store_does_not_panic() {
+        let e = env();
+        let id = e.register(crate::ZkContract, ());
+        e.as_contract(&id, || {
+            // No key has ever been saved; clear_vk must be a safe no-op.
+            clear_vk(&e);
+            // Double-call to confirm idempotence.
+            clear_vk(&e);
+        });
+    }
+
     // Touch Groth16Proof so the import is not flagged unused in builds that
     // exclude some features.
     #[allow(dead_code)]
