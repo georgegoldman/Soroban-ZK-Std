@@ -29,6 +29,7 @@ itertools = { version = "0.15.0", default-features = false }
 sha2 = { version = "0.11", default-features = false }
 
 [dev-dependencies]
+ark-serialize = "0.6.0"
 criterion = { version = "0.5", features = ["html_reports"] }
 proptest = "1"
 # Trusted reference library used for differential testing (Phase 2). Pinned to

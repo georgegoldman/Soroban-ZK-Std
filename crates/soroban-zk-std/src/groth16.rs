@@ -26,6 +26,29 @@ pub struct Groth16VerifyingKey<'a> {
 }
 
 impl Groth16Proof {
+    /// Decodes the Arkworks compressed A || B || C proof layout (128 bytes).
+    pub fn from_compressed_bytes(bytes: &[u8; 128]) -> Result<Self, ZkError> {
+        let mut a_bytes = [0u8; 32];
+        let mut b_bytes = [0u8; 64];
+        let mut c_bytes = [0u8; 32];
+        a_bytes.copy_from_slice(&bytes[..32]);
+        b_bytes.copy_from_slice(&bytes[32..96]);
+        c_bytes.copy_from_slice(&bytes[96..]);
+        let a = G1Affine::from_compressed_bytes(&a_bytes)?;
+        let b = G2Affine::from_compressed_bytes(&b_bytes)?;
+        let c = G1Affine::from_compressed_bytes(&c_bytes)?;
+        Ok(Self { a, b, c })
+    }
+
+    /// Encodes A || B || C using Arkworks compressed G1/G2 encodings (128 bytes).
+    pub fn to_compressed_bytes(&self) -> [u8; 128] {
+        let mut bytes = [0u8; 128];
+        bytes[..32].copy_from_slice(&self.a.to_compressed_bytes());
+        bytes[32..96].copy_from_slice(&self.b.to_compressed_bytes());
+        bytes[96..].copy_from_slice(&self.c.to_compressed_bytes());
+        bytes
+    }
+
     /// Decodes a Groth16 proof from `A || B || C`, where A and C are G1 points
     /// and B is a G2 point.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, ZkError> {
@@ -994,36 +1017,6 @@ mod tests {
         }
     }
 
-    /// Computes a square root of an Fq² element `(a0, a1)` using the identity
-    /// `(x + y·u)² = (x² - y², 2xy)`. Returns `None` if `a` is not a quadratic
-    /// residue in Fq².
-    fn fq2_sqrt(a: (u256, u256)) -> Option<(u256, u256)> {
-        let norm = Bn254::add_fq(Bn254::mul_fq(a.0, a.0), Bn254::mul_fq(a.1, a.1));
-        let alpha = Bn254::sqrt_fq(norm);
-        if Bn254::mul_fq(alpha, alpha) != norm {
-            return None;
-        }
-        let inv2 = Bn254::invert_fq(u256::from(2u8));
-        let x2 = Bn254::mul_fq(Bn254::add_fq(alpha, a.0), inv2);
-        let y2 = Bn254::mul_fq(Bn254::sub_fq(alpha, a.0), inv2);
-        let x = Bn254::sqrt_fq(x2);
-        if Bn254::mul_fq(x, x) != x2 {
-            return None;
-        }
-        let mut y = Bn254::sqrt_fq(y2);
-        if Bn254::mul_fq(y, y) != y2 {
-            return None;
-        }
-        // Fix the sign of y so that 2xy == a.1 (the imaginary part constraint).
-        if Bn254::mul_fq(Bn254::add_fq(x, x), y) != a.1 {
-            y = Bn254::sub_fq(u256::from(0u8), y);
-        }
-        if Bn254::fq2_sq((x, y)) != a {
-            return None;
-        }
-        Some((x, y))
-    }
-
     /// Finds a G2 point that is on the curve `y² = x³ + β` but is NOT in the
     /// prime-order subgroup (i.e. `[r]·Q ≠ ∞`). With overwhelming probability a
     /// random on-curve point has full group order `r·h₂`, so the first on-curve
@@ -1036,7 +1029,7 @@ mod tests {
             let x2 = Bn254::fq2_sq(x);
             let x3 = Bn254::fq2_mul(x2, x);
             let rhs = Bn254::fq2_add(x3, beta);
-            if let Some(y) = fq2_sqrt(rhs) {
+            if let Some(y) = Bn254::fq2_sqrt(rhs) {
                 if !Bn254::is_in_correct_subgroup(x, y) {
                     return G2Affine { x, y };
                 }
@@ -1089,4 +1082,41 @@ mod tests {
             "g2_from_bytes must reject a G2 point outside the prime-order subgroup"
         );
     }
+
+    #[test]
+    fn compressed_proof_matches_arkworks_and_round_trips() {
+        use ark_bn254::{G1Affine as ArkG1Affine, G2Affine as ArkG2Affine};
+        use ark_ec::AffineRepr;
+        use ark_serialize::{CanonicalDeserialize, CanonicalSerialize};
+
+        let ark = ark_groth16::Proof::<ArkBn254> {
+            a: ArkG1Affine::generator(),
+            b: ArkG2Affine::generator(),
+            c: ArkG1Affine::generator(),
+        };
+        let mut expected = Vec::new();
+        ark.serialize_compressed(&mut expected).unwrap();
+        assert_eq!(expected.len(), 128);
+
+        let local = Groth16Proof {
+            a: ark_g1_to_local(ark.a),
+            b: ark_g2_to_local(ark.b),
+            c: ark_g1_to_local(ark.c),
+        };
+        let encoded = local.to_compressed_bytes();
+        assert_eq!(encoded.as_slice(), expected.as_slice());
+
+        let ark_decoded =
+            ark_groth16::Proof::<ArkBn254>::deserialize_compressed(expected.as_slice()).unwrap();
+        let mut ark_round_trip = Vec::new();
+        ark_decoded.serialize_compressed(&mut ark_round_trip).unwrap();
+        assert_eq!(ark_round_trip, expected);
+        assert_eq!(Groth16Proof::from_compressed_bytes(&encoded), Ok(local));
+    }
+
+    #[test]
+    fn compressed_proof_rejects_invalid_point_encodings() {
+        assert!(Groth16Proof::from_compressed_bytes(&[0xff; 128]).is_err());
+    }
+
 }
