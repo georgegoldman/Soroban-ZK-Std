@@ -1,0 +1,33 @@
+name: Dependency Audit (cargo-deny)
+
+# Runs cargo-deny on every pull request and on every push to main so that
+# advisory, ban, license and source checks are enforced as a standalone gate
+# rather than being embedded inside the larger CI job.
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+
+permissions:
+  contents: read
+
+jobs:
+  cargo-deny:
+    name: 🔒 cargo-deny (advisories · bans · licenses · sources)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Run cargo-deny checks
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          # Run all four check categories explicitly so any new category added
+          # to cargo-deny in a future version must be consciously opted in.
+          command: check advisories bans licenses sources
+          # Fail the job on any error produced by any of the four checks.
+          command-arguments: --show-stats
