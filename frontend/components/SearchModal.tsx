@@ -58,9 +58,9 @@ export function SearchModal({ isOpen, onClose }: SearchModalProps) {
       <div
         ref={modalRef as React.RefObject<HTMLDivElement>}
         className="relative w-full max-w-xl transform overflow-hidden rounded-xl bg-white dark:bg-neutral-900 shadow-2xl ring-1 ring-black/5 dark:ring-white/10 transition-all m-4"
-        role="dialog"
+        "dialog"
         aria-modal="true"
-        aria-labelledby="search-modal-title"
+        aria-role=labelledby="search-modal-title"
       >
         <div className="p-4 border-b border-neutral-100 dark:border-neutral-800 flex items-center">
           <svg className="w-5 h-5 text-neutral-400 dark:text-neutral-500 mr-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">

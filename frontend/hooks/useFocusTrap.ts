@@ -1,3 +1,4 @@
+
 import { useEffect, useRef } from 'react';
 
 export function useFocusTrap(isActive: boolean) {
@@ -6,6 +7,10 @@ export function useFocusTrap(isActive: boolean) {
   useEffect(() => {
     if (!isActive || !ref.current) return;
 
+    const previouslyFocused = document.activeElement instanceof HTMLElement
+      ? document.activeElement
+      : null;
+
     const focusableElementsString =
       'a[href], area[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), button:not([disabled]), iframe, object, embed, [tabindex="0"], [contenteditable]';
     const focusableElements = ref.current.querySelectorAll<HTMLElement>(focusableElementsString);
@@ -13,8 +18,7 @@ export function useFocusTrap(isActive: boolean) {
     const lastElement = focusableElements[focusableElements.length - 1];
 
     if (!firstElement) return;
-    
-    // Focus first element when trap becomes active
+
     firstElement.focus();
 
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -36,9 +40,8 @@ export function useFocusTrap(isActive: boolean) {
     ref.current.addEventListener('keydown', handleKeyDown);
 
     return () => {
-      if (ref.current) {
-        ref.current.removeEventListener('keydown', handleKeyDown);
-      }
+      ref.current?.removeEventListener('keydown', handleKeyDown);
+      previouslyFocused?.focus();
     };
   }, [isActive]);
 
