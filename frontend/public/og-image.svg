@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1200" y2="630" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0f0f0f"/>
+      <stop offset="100%" stop-color="#1a1a2e"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#6366f1"/>
+      <stop offset="100%" stop-color="#06b6d4"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Background -->
+  <rect width="1200" height="630" fill="url(#bg)"/>
+
+  <!-- Subtle grid pattern -->
+  <g stroke="#ffffff" stroke-width="0.5" opacity="0.04">
+    <line x1="0" y1="105" x2="1200" y2="105"/>
+    <line x1="0" y1="210" x2="1200" y2="210"/>
+    <line x1="0" y1="315" x2="1200" y2="315"/>
+    <line x1="0" y1="420" x2="1200" y2="420"/>
+    <line x1="0" y1="525" x2="1200" y2="525"/>
+    <line x1="150" y1="0" x2="150" y2="630"/>
+    <line x1="300" y1="0" x2="300" y2="630"/>
+    <line x1="450" y1="0" x2="450" y2="630"/>
+    <line x1="600" y1="0" x2="600" y2="630"/>
+    <line x1="750" y1="0" x2="750" y2="630"/>
+    <line x1="900" y1="0" x2="900" y2="630"/>
+    <line x1="1050" y1="0" x2="1050" y2="630"/>
+  </g>
+
+  <!-- Accent bar -->
+  <rect x="80" y="80" width="120" height="4" rx="2" fill="url(#accent)"/>
+
+  <!-- Main title -->
+  <text x="80" y="260" font-family="system-ui, -apple-system, sans-serif" font-size="72" font-weight="700" fill="#ffffff" letter-spacing="-2">Soroban-ZK-Std</text>
+
+  <!-- Subtitle -->
+  <text x="80" y="330" font-family="system-ui, -apple-system, sans-serif" font-size="32" font-weight="400" fill="#94a3b8">The Zero-Knowledge Standard for Stellar</text>
+
+  <!-- Description line -->
+  <text x="80" y="400" font-family="system-ui, -apple-system, sans-serif" font-size="22" font-weight="400" fill="#64748b">High-performance ZK cryptography · no_std · Protocol 25</text>
+
+  <!-- Pill tags -->
+  <rect x="80" y="460" width="120" height="36" rx="18" fill="#6366f1" opacity="0.2"/>
+  <text x="140" y="483" font-family="system-ui, -apple-system, sans-serif" font-size="16" font-weight="500" fill="#818cf8" text-anchor="middle">Groth16</text>
+
+  <rect x="216" y="460" width="130" height="36" rx="18" fill="#06b6d4" opacity="0.15"/>
+  <text x="281" y="483" font-family="system-ui, -apple-system, sans-serif" font-size="16" font-weight="500" fill="#22d3ee" text-anchor="middle">Poseidon2</text>
+
+  <rect x="362" y="460" width="110" height="36" rx="18" fill="#8b5cf6" opacity="0.15"/>
+  <text x="417" y="483" font-family="system-ui, -apple-system, sans-serif" font-size="16" font-weight="500" fill="#a78bfa" text-anchor="middle">BN254</text>
+
+  <rect x="488" y="460" width="130" height="36" rx="18" fill="#10b981" opacity="0.15"/>
+  <text x="553" y="483" font-family="system-ui, -apple-system, sans-serif" font-size="16" font-weight="500" fill="#34d399" text-anchor="middle">PLONK-KZG</text>
+
+  <!-- Domain -->
+  <text x="1120" y="580" font-family="system-ui, -apple-system, sans-serif" font-size="18" font-weight="400" fill="#475569" text-anchor="end">soroban-zk-std.dev</text>
+
+  <!-- Neslabs attribution -->
+  <text x="80" y="580" font-family="system-ui, -apple-system, sans-serif" font-size="18" font-weight="400" fill="#475569">Built by Neslabs</text>
+</svg>
