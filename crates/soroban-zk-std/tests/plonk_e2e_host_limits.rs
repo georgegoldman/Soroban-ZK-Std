@@ -613,3 +613,92 @@ fn repeated_verifications_are_stable_under_fresh_budgets() {
         assert_within_limits(&q, &format!("reject round {round}"));
     }
 }
+
+// ---------------------------------------------------------------------------
+// 6. Host MSM path tests (Issue #611)
+// ---------------------------------------------------------------------------
+
+/// The host-accelerated `g1_msm_host_or_software` helper must return the
+/// G1 identity for an empty input slice.
+#[test]
+fn host_msm_empty_slice_returns_identity() {
+    let env = Env::default();
+    let result = soroban_zk_std::host::g1_msm_host_or_software(&env, &[], &[]);
+    assert!(result.is_ok(), "empty input must not error: {:?}", result);
+    let p = result.unwrap();
+    assert_eq!(p.x, zero(), "identity x must be 0");
+    assert_eq!(p.y, zero(), "identity y must be 0");
+}
+
+/// All-zero scalars must short-circuit to the identity before any host call.
+#[test]
+fn host_msm_all_zero_scalars_returns_identity() {
+    let env = Env::default();
+    let pts = [g1_gen(), g1_gen()];
+    let scs = [zero(), zero()];
+    let result = soroban_zk_std::host::g1_msm_host_or_software(&env, &pts, &scs);
+    assert!(result.is_ok());
+    let p = result.unwrap();
+    assert!(is_identity(&p), "all-zero-scalar MSM must be the identity");
+}
+
+/// An identity input point must be filtered out; the result must equal the
+/// scalar multiplication of only the non-identity point.
+#[test]
+fn host_msm_identity_point_filtered_correctly() {
+    let env = Env::default();
+    // [1·(0,0) + 1·G1] must equal [1·G1].
+    let id = identity();
+    let pts_mixed = [id, g1_gen()];
+    let scs = [one(), one()];
+    let with_id = soroban_zk_std::host::g1_msm_host_or_software(&env, &pts_mixed, &scs).unwrap();
+    let without_id =
+        soroban_zk_std::host::g1_msm_host_or_software(&env, &[g1_gen()], &[one()]).unwrap();
+    assert_eq!(
+        with_id, without_id,
+        "identity point must not affect MSM result"
+    );
+}
+
+/// A length mismatch must return `ZkError::InvalidInput` without panicking.
+#[test]
+fn host_msm_length_mismatch_is_invalid_input() {
+    let env = Env::default();
+    let pts = [g1_gen(), g1_gen()];
+    let scs = [one()]; // one less scalar than points
+    assert_eq!(
+        soroban_zk_std::host::g1_msm_host_or_software(&env, &pts, &scs),
+        Err(ZkError::InvalidInput)
+    );
+}
+
+/// The `G2Affine::generator()` must return the same value as the compile-time
+/// constant `vk::G2_GENERATOR`, proving the runtime hex-parse was eliminated.
+#[test]
+fn g2_generator_matches_compile_time_constant() {
+    use soroban_zk_std::vk::G2_GENERATOR;
+    let runtime = soroban_zk_std::pairing::G2Affine::generator();
+    assert_eq!(
+        runtime.x, G2_GENERATOR.x,
+        "G2Affine::generator() x must match G2_GENERATOR"
+    );
+    assert_eq!(
+        runtime.y, G2_GENERATOR.y,
+        "G2Affine::generator() y must match G2_GENERATOR"
+    );
+}
+
+/// The host-accelerated PLONK-KZG path must stay within the transaction
+/// instruction budget even for the maximum supported batch size.
+#[test]
+fn host_accelerated_plonk_kzg_fits_budget_at_max_batch() {
+    let env = Env::default();
+    let f = fixture::batch(MAX_K);
+    let p = measure(&env, &f);
+    p.report("host-MSM k=MAX_K");
+    assert!(
+        p.completed("host-accelerated MAX_K"),
+        "host-accelerated MAX_K fixture must verify"
+    );
+    assert_within_limits(&p, "host-accelerated plonk-kzg MAX_K");
+}

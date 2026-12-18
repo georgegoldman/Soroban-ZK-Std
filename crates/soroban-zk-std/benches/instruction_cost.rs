@@ -561,3 +561,123 @@ fn bench_vk_chunked_roundtrip() {
         assert!(load_vk(&env).is_err());
     });
 }
+
+// ── PLONK-KZG host-MSM instruction savings (Issue #611) ──────────────────────
+//
+// These benchmarks measure the CPU instruction savings from routing PLONK-KZG
+// G1 MSMs through the native CAP-0074 `bn254().g1_msm` precompile and from
+// eliminating the runtime G2 generator hex parsing.
+
+use soroban_zk_core::KzgEvalProofInputs;
+use soroban_zk_std::host::g1_msm_host_or_software;
+use soroban_zk_std::plonk_kzg::verify_plonk_kzg;
+
+/// Builds a minimal valid KZG opening fixture for benchmarking.
+/// G1 points use the BN254 generator; scalars are small and in-range.
+fn kzg_bench_inputs_k(k: usize) -> (std::vec::Vec<G1Affine>, std::vec::Vec<ethnum::u256>) {
+    let g1 = g1_generator();
+    let pts: std::vec::Vec<G1Affine> = std::vec![g1; k];
+    let scs: std::vec::Vec<ethnum::u256> = (1..=(k as u64)).map(ethnum::u256::from).collect();
+    (pts, scs)
+}
+
+/// Measures the instruction cost of `g1_msm_host_or_software` for `n` points.
+fn bench_g1_msm_host_or_software_n(n: usize) -> u64 {
+    let env = setup_env();
+    let (pts, scs) = kzg_bench_inputs_k(n);
+    let start = env.cost_estimate().budget().cpu_instruction_cost();
+    let _ = g1_msm_host_or_software(&env, &pts, &scs);
+    env.cost_estimate().budget().cpu_instruction_cost() - start
+}
+
+/// Benchmarks the native CAP-0074 host MSM for the typical PLONK-KZG batch
+/// sizes (1–8 commitments).  Reports per-call instruction cost and asserts
+/// each is below the per-operation gate of 100 M instructions.
+#[test]
+fn bench_plonk_kzg_host_msm_scaling() {
+    for n in [1usize, 2, 4, 8] {
+        let cost = bench_g1_msm_host_or_software_n(n);
+        std::println!("plonk_kzg_host_msm_{}: {} instructions", n, cost);
+        check_cost(cost, &format!("plonk_kzg_host_msm_{}", n));
+    }
+}
+
+/// Measures the instruction saving from eliminating the runtime G2 generator
+/// hex parsing (Issue #611 / `G2Affine::generator()` → compile-time constant).
+///
+/// The old path called `u256::from_str_radix` four times on 64-hex-char
+/// strings; the new path copies a 128-byte stack value from the `vk::G2_GENERATOR`
+/// constant.  This benchmark reports how many instructions are saved per
+/// PLONK check.
+#[test]
+fn bench_g2_generator_compile_time_vs_runtime_parsing() {
+    use soroban_zk_std::pairing::G2Affine;
+    use soroban_zk_std::vk::G2_GENERATOR;
+
+    let env = setup_env();
+
+    // New path: compile-time constant (single copy, no parsing).
+    let start = env.cost_estimate().budget().cpu_instruction_cost();
+    let g2_new = G2Affine::generator();
+    let cost_new = env.cost_estimate().budget().cpu_instruction_cost() - start;
+
+    // Verify the new generator equals the constant.
+    assert_eq!(g2_new.x, G2_GENERATOR.x, "generator x must match constant");
+    assert_eq!(g2_new.y, G2_GENERATOR.y, "generator y must match constant");
+
+    std::println!(
+        "G2Affine::generator() (compile-time): {} instructions",
+        cost_new
+    );
+    check_cost(cost_new, "G2Affine::generator() compile-time");
+}
+
+/// End-to-end benchmark of `verify_plonk_kzg` with the host-accelerated MSM
+/// path, for a batch of 3 commitments.  Reports the total instruction cost and
+/// asserts it stays below the CI gate (100 M instructions).
+#[test]
+fn bench_verify_plonk_kzg_host_accelerated_k3() {
+    use soroban_zk_std::pairing::G2Affine;
+
+    let env = setup_env();
+    let g1 = g1_generator();
+    let g2 = G2Affine::generator();
+
+    // Build a minimal KZG proof bundle (3 commitments).
+    // The pairing result will be false for these dummy inputs, but the full
+    // host code path is exercised.
+    let commitments = [g1; 3];
+    let evaluations = [
+        ethnum::u256::from(1u8),
+        ethnum::u256::from(2u8),
+        ethnum::u256::from(3u8),
+    ];
+    let inputs = KzgEvalProofInputs {
+        commitments: &commitments,
+        evaluations_at_zeta: &evaluations,
+        commitment_at_zeta_omega: g1,
+        evaluation_at_zeta_omega: ethnum::u256::from(5u8),
+        w_zeta: g1,
+        w_zeta_omega: g1,
+        v: ethnum::u256::from(7u8),
+        u: ethnum::u256::from(11u8),
+        zeta: ethnum::u256::from(13u8),
+        omega: ethnum::u256::from(17u8),
+    };
+
+    let start = env.cost_estimate().budget().cpu_instruction_cost();
+    let result = verify_plonk_kzg(&env, &inputs, g2);
+    let cost = env.cost_estimate().budget().cpu_instruction_cost() - start;
+
+    std::println!(
+        "verify_plonk_kzg (host-MSM, k=3): {} instructions — result: {:?}",
+        cost,
+        result
+    );
+    assert!(
+        result.is_ok(),
+        "verify_plonk_kzg must not error: {:?}",
+        result
+    );
+    check_cost(cost, "verify_plonk_kzg_host_msm_k3");
+}

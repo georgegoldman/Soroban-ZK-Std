@@ -237,6 +237,169 @@ pub fn pairing_check_software(pairs: &[(G1Affine, G2Affine)]) -> Result<bool, Zk
 // Unified entry point
 // ===========================================================================
 
+// ===========================================================================
+// G1 Multi-Scalar Multiplication (CAP-0074) host acceleration
+// ===========================================================================
+
+/// Performs a G1 multi-scalar multiplication via the native CAP-0074
+/// `bn254().g1_msm` host precompile, with a pure-software fallback when the
+/// host is unavailable.
+///
+/// This is the shared acceleration helper for PLONK-KZG and Halo2 commitment
+/// folding.  It enforces the same `no_std` and zero-panic (`Result<T, ZkError>`)
+/// discipline used throughout this crate.
+///
+/// # Short-circuit rules (applied in order, before any host call)
+///
+/// 1. **Length mismatch** – `points.len() != scalars.len()` → `Err(ZkError::InvalidInput)`.
+/// 2. **Empty input** – returns the identity point `(0, 0)`.
+/// 3. **All-zero scalars** – returns the identity point `(0, 0)`.
+/// 4. **Identity points filtered** – any `(0, 0)` G1 point contributes nothing
+///    and is excluded before the host call so the precompile never receives an
+///    invalid input.
+///
+/// # Host / software dispatch
+///
+/// * On-chain (default, `wasm32` target, without `software-fallback` feature):
+///   delegates to `env.crypto().bn254().g1_msm` (CAP-0074 native precompile).
+/// * Off-chain / `software-fallback` feature: falls back to the pure-Rust
+///   double-and-add MSM via `soroban_zk_core::Bn254::g1_scalar_mul`.
+///
+/// # Errors
+///
+/// * [`ZkError::InvalidInput`] if the slice lengths differ.
+/// * [`ZkError::HostError`] if the host precompile returns an error that is
+///   not recoverable (unreachable in the current SDK, but guarded for safety).
+pub fn g1_msm_host_or_software(
+    env: &Env,
+    points: &[G1Affine],
+    scalars: &[u256],
+) -> Result<G1Affine, ZkError> {
+    // ── 1. Length check ────────────────────────────────────────────────────
+    if points.len() != scalars.len() {
+        return Err(ZkError::InvalidInput);
+    }
+
+    // ── 2. Empty-input short-circuit ───────────────────────────────────────
+    if points.is_empty() {
+        return Ok(G1Affine {
+            x: u256::from(0u8),
+            y: u256::from(0u8),
+        });
+    }
+
+    // ── 3. All-zero scalars short-circuit ──────────────────────────────────
+    let all_zero = scalars.iter().all(|&s| s == u256::from(0u8));
+    if all_zero {
+        return Ok(G1Affine {
+            x: u256::from(0u8),
+            y: u256::from(0u8),
+        });
+    }
+
+    // ── 4. Filter identity points (and their paired scalars) ───────────────
+    // Build parallel filtered slices on the stack.  For the typical small
+    // batch sizes in PLONK-KZG (≤ 8 points) this avoids a heap allocation.
+    // We collect into a fixed-size inline buffer; callers with more than 64
+    // points should use a heap Vec, but that case never arises here.
+    const MAX_INLINE: usize = 64;
+    let mut pts_buf = [G1Affine {
+        x: u256::from(0u8),
+        y: u256::from(0u8),
+    }; MAX_INLINE];
+    let mut scs_buf = [u256::from(0u8); MAX_INLINE];
+    let mut n = 0usize;
+
+    for (p, &s) in points.iter().zip(scalars.iter()) {
+        let is_identity = p.x == u256::from(0u8) && p.y == u256::from(0u8);
+        let is_zero_scalar = s == u256::from(0u8);
+        if !is_identity && !is_zero_scalar {
+            if n >= MAX_INLINE {
+                // Fallback: too many points for the inline buffer.
+                // Use the software path with the full (unfiltered) inputs.
+                return g1_msm_software(points, scalars);
+            }
+            pts_buf[n] = *p;
+            scs_buf[n] = s;
+            n += 1;
+        }
+    }
+
+    // After filtering, nothing is left → result is the identity.
+    if n == 0 {
+        return Ok(G1Affine {
+            x: u256::from(0u8),
+            y: u256::from(0u8),
+        });
+    }
+
+    let eff_points = &pts_buf[..n];
+    let eff_scalars = &scs_buf[..n];
+
+    // ── 5. Dispatch to host (CAP-0074) or software fallback ────────────────
+    g1_msm_dispatch(env, eff_points, eff_scalars)
+}
+
+/// Software (pure-Rust) G1 MSM via double-and-add scalar multiplication.
+///
+/// Used as the fallback when the host is unavailable or when the filtered
+/// batch is empty after identity / zero-scalar removal.
+fn g1_msm_software(points: &[G1Affine], scalars: &[u256]) -> Result<G1Affine, ZkError> {
+    use soroban_zk_core::{Bn254, G1Projective};
+
+    let mut acc = G1Projective::identity();
+    for (p, &s) in points.iter().zip(scalars.iter()) {
+        let term = Bn254::g1_scalar_mul(G1Projective::from(*p), s);
+        acc = acc.add(&term);
+    }
+    Ok(acc.to_affine())
+}
+
+/// Decodes a 64-byte host result, accepting the all-zero encoding for the
+/// identity point that the CAP-0074 precompile returns for a zero-MSM.
+fn g1_from_host_msm_result(bytes: &[u8; 64]) -> Result<G1Affine, ZkError> {
+    if bytes.iter().all(|&b| b == 0) {
+        return Ok(G1Affine {
+            x: u256::from(0u8),
+            y: u256::from(0u8),
+        });
+    }
+    g1_from_host_bytes(bytes)
+}
+
+/// Actual dispatch: CAP-0074 native on wasm / host, software otherwise.
+#[cfg(not(feature = "software-fallback"))]
+fn g1_msm_dispatch(env: &Env, points: &[G1Affine], scalars: &[u256]) -> Result<G1Affine, ZkError> {
+    use soroban_sdk::crypto::bn254::Bn254Fr as SdkFr;
+    use soroban_sdk::{Bytes, BytesN, Vec, U256};
+
+    let mut sdk_points: Vec<SdkG1Affine> = Vec::new(env);
+    let mut sdk_scalars: Vec<SdkFr> = Vec::new(env);
+
+    for p in points {
+        sdk_points.push_back(SdkG1Affine::from_bytes(BytesN::from_array(
+            env,
+            &g1_to_host_bytes(p),
+        )));
+    }
+    for &s in scalars {
+        let u256_val = U256::from_be_bytes(env, &Bytes::from_array(env, &s.to_be_bytes()));
+        sdk_scalars.push_back(SdkFr::from_u256(u256_val));
+    }
+
+    let result = env.crypto().bn254().g1_msm(sdk_points, sdk_scalars);
+    g1_from_host_msm_result(&result.to_array())
+}
+
+#[cfg(feature = "software-fallback")]
+fn g1_msm_dispatch(_env: &Env, points: &[G1Affine], scalars: &[u256]) -> Result<G1Affine, ZkError> {
+    g1_msm_software(points, scalars)
+}
+
+// ===========================================================================
+// Pairing check entry point
+// ===========================================================================
+
 /// Multi-pairing check that validates inputs and then either invokes the native
 /// CAP-0075 host function or the software fallback.
 ///
