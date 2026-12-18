@@ -19,7 +19,7 @@ re-auditing your circuit.
 
 <Alert type="warning">
   Only Groth16 has a measured CPU instruction number in this repository
-  (`BENCHMARK.md`). Every other cost class on this page is an **order-of-magnitude
+  (`BENCHMARKS.md`). Every other cost class on this page is an **order-of-magnitude
   estimate** derived from the algorithms in the referenced modules. Re-measure
   on your target network with the methodology in
   [Benchmark and Gas Cost Tables](/docs/benchmark_gas_tables) before budgeting fees.
@@ -33,7 +33,7 @@ re-auditing your circuit.
 |--------|--------------------|---------------|------------------------------------|-----------------------------------|-----------------------|
 | **Groth16** | 3 group elements, ~200 B | Circuit-specific ceremony | Pairing-bound; **measured 29,327,515 CPU instructions** for the 4-pair check (SDK mock, 1 public input) | No batching helper; no recursive verifier | **Available.** `groth16_verify` in [`soroban-zk-std/src/groth16.rs`](../../../../crates/soroban-zk-std/src/groth16.rs) |
 | **PLONK-KZG** | ~9 group elements plus evaluations, roughly 0.5–1 KB (estimate) | Universal KZG SRS, at least as large as your largest circuit | Pairing-bound; one batched KZG opening (two pairings) plus field/curve work (estimate) | Batch verification via `verify_plonk_kzg_batch`; no recursive verifier | **Available.** [`plonk_kzg.rs`](../../../../crates/soroban-zk-std/src/plonk_kzg.rs), math in [`plonk.rs`](../../../../crates/soroban-zk-core/src/plonk.rs) |
-| **Halo2-IPA** | Logarithmic in circuit size, typically 1–2 KB (estimate) | **None** (transparent, hash-derived generators) | No pairings; `O(log n)` scalar multiplications, which dominate (a single G1 scalar multiplication is estimated at ~69 M instructions in `BENCHMARK.md`) | Batch IPA and batched evaluations; recursive step state only, no end-to-end recursive verifier | **Available primitives.** [`halo2.rs`](../../../../crates/soroban-zk-std/src/halo2.rs), [`halo2_ipa.rs`](../../../../crates/soroban-zk-core/src/halo2_ipa.rs), [`halo2_ipa_batch.rs`](../../../../crates/soroban-zk-core/src/halo2_ipa_batch.rs) |
+| **Halo2-IPA** | Logarithmic in circuit size, typically 1–2 KB (estimate) | **None** (transparent, hash-derived generators) | No pairings; `O(log n)` scalar multiplications, which dominate (a single G1 scalar multiplication is estimated at ~69 M instructions in `BENCHMARKS.md`) | Batch IPA and batched evaluations; recursive step state only, no end-to-end recursive verifier | **Available primitives.** [`halo2.rs`](../../../../crates/soroban-zk-std/src/halo2.rs), [`halo2_ipa.rs`](../../../../crates/soroban-zk-core/src/halo2_ipa.rs), [`halo2_ipa_batch.rs`](../../../../crates/soroban-zk-core/src/halo2_ipa_batch.rs) |
 | **STARK** | Hash-based Merkle paths, ~100 KB order of magnitude | **None** (transparent) | Hash-bound: SHA-256 host calls and Merkle path checks, no pairings (estimate) | FRI folding only; no batch or recursion API | **Verifier primitives, not yet exported.** [`stark/`](../../../../crates/soroban-zk-std/src/stark/) has field, AET, FRI, Merkle and transcript code that is not yet wired into `lib.rs` |
 | **Bulletproofs** | `O(log n)`; roughly 0.7 KB for a 64-bit range proof (estimate) | **None** (deterministic hash-to-curve generators) | Linear multi-scalar multiplication over 64 generators plus `O(log n)` rounds, no pairings (estimate) | Batch range-proof verification via `verify_batch`; no recursion | **Available for 64-bit ranges only.** [`bulletproofs.rs`](../../../../crates/soroban-zk-core/src/bulletproofs.rs) |
 
@@ -95,7 +95,7 @@ Circuit may change? ──yes──> PLONK-KZG
 
 Groth16 produces three group elements and verifies with a single multi-pairing
 check, which is why it has the lowest verification cost in this repository.
-The measured value in `BENCHMARK.md` is **29,327,515 CPU instructions** for the
+The measured value in `BENCHMARKS.md` is **29,327,515 CPU instructions** for the
 4-pair `bn254_multi_pairing_check` on a Protocol 25 host, well below the 400 M
 transaction limit.
 

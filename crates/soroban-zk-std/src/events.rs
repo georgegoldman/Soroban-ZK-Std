@@ -574,6 +574,71 @@ mod tests {
         );
     }
 
+    /// Golden assertion: `publish_verification_event` emits **exactly one** event per
+    /// call with the three pinned topic symbols `("zk_verification", <protocol>, <bool>)`
+    /// and the full `ZkVerificationEvent` struct as payload.
+    ///
+    /// Covers both the success path and the failure path so that event consumers
+    /// can rely on the topic layout for either outcome.
+    #[test]
+    fn publish_verification_event_emits_exactly_one_event_with_expected_topics() {
+        // ── Success path ──────────────────────────────────────────────────────
+        let env = Env::default();
+        let id = env.register(crate::ZkContract, ());
+
+        let success_event = ZkVerificationEvent::success(&env, "groth16", 2, 256, true);
+        env.as_contract(&id, || {
+            publish_verification_event(&env, success_event.clone());
+        });
+
+        let all = env.events().all();
+        // Exactly one event emitted for one call.
+        assert_eq!(all.len(), 1, "expected exactly 1 event after one success publish");
+
+        let (contract, topics, data) = all.get(0).unwrap();
+        assert_eq!(contract, id);
+        // Pinned topic symbols: ["zk_verification", "groth16", true]
+        assert_eq!(topics.len(), 3);
+        assert_eq!(topics.get(0).unwrap(), String::from_str(&env, "zk_verification").into_val(&env));
+        assert_eq!(topics.get(1).unwrap(), String::from_str(&env, "groth16").into_val(&env));
+        assert_eq!(topics.get(2).unwrap(), true.into_val(&env));
+        // Payload is the full event struct.
+        assert_eq!(data, success_event.into_val(&env));
+
+        // ── Failure path ──────────────────────────────────────────────────────
+        // A fresh Env so the event log starts empty.
+        let env2 = Env::default();
+        let id2 = env2.register(crate::ZkContract, ());
+
+        let failure_event = ZkVerificationEvent::failure(
+            &env2,
+            "groth16",
+            1,
+            256,
+            true,
+            &ZkContractError::VerificationFailed,
+            ZkVerificationStage::PairingCheck,
+            None,
+        );
+        env2.as_contract(&id2, || {
+            publish_verification_event(&env2, failure_event.clone());
+        });
+
+        let all2 = env2.events().all();
+        // Exactly one event emitted for one call.
+        assert_eq!(all2.len(), 1, "expected exactly 1 event after one failure publish");
+
+        let (contract2, topics2, data2) = all2.get(0).unwrap();
+        assert_eq!(contract2, id2);
+        // Pinned topic symbols: ["zk_verification", "groth16", false]
+        assert_eq!(topics2.len(), 3);
+        assert_eq!(topics2.get(0).unwrap(), String::from_str(&env2, "zk_verification").into_val(&env2));
+        assert_eq!(topics2.get(1).unwrap(), String::from_str(&env2, "groth16").into_val(&env2));
+        assert_eq!(topics2.get(2).unwrap(), false.into_val(&env2));
+        // Payload is the full failure event struct.
+        assert_eq!(data2, failure_event.into_val(&env2));
+    }
+
     #[test]
     fn legacy_event_includes_success_topic() {
         let env = Env::default();
