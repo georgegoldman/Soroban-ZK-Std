@@ -27,7 +27,7 @@ describe("contract sync", () => {
   it("ZkContractError matches soroban-zk-std's #[contracterror] codes", () => {
     const body = enumBody(crate("lib.rs"), "ZkContractError");
     const rust = [...body.matchAll(/^\s*(\w+)\s*=\s*(\d+),/gm)].map((m) => [m[1], Number(m[2])]);
-    expect(rust).toHaveLength(7);
+    expect(rust).toHaveLength(8);
     for (const [name, code] of rust) {
       expect(ZkContractError[name as keyof typeof ZkContractError]).toBe(code);
       expect(ZK_CONTRACT_ERROR_MESSAGES[code as ZkContractError]).toBeTruthy();
@@ -42,10 +42,12 @@ describe("contract sync", () => {
 
   it("looks codes and names up in both directions", () => {
     expect(zkContractErrorFromCode(3)).toBe(ZkContractError.DeserializationError);
+    expect(zkContractErrorFromCode(8)).toBe(ZkContractError.VerificationFailed);
     expect(zkContractErrorFromCode(0)).toBeUndefined();
-    expect(zkContractErrorFromCode(8)).toBeUndefined();
+    expect(zkContractErrorFromCode(9)).toBeUndefined();
     expect(zkContractErrorFromCode(1.5)).toBeUndefined();
     expect(zkContractErrorFromName("ReplayDetected")).toBe(7);
+    expect(zkContractErrorFromName("VerificationFailed")).toBe(8);
     expect(zkContractErrorFromName("PairingCheckFailed")).toBeUndefined();
     expect(zkContractErrorFromName("7")).toBeUndefined();
   });

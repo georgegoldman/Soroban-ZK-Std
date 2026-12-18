@@ -197,7 +197,7 @@ describe("simulateAndAssembleZkTx", () => {
     expect(budget.contractError).toBeUndefined();
     expect(budget.message).toBe("simulation failed: HostError: Error(Budget, ExceededLimit)");
 
-    expect(parseZkContractError("HostError: Error(Contract, #8)")).toBeUndefined();
+    expect(parseZkContractError("HostError: Error(Contract, #9)")).toBeUndefined();
     expect(parseZkContractError("HostError: Error(Contract, #0)")).toBeUndefined();
     expect(parseZkContractError("Error(Contract,#2)")).toBe(ZkContractError.InvalidInput);
   });

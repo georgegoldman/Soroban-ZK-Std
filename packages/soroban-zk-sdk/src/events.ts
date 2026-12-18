@@ -2,22 +2,30 @@
  * Decoding of `ZkVerificationEvent`s published by
  * `soroban_zk_std::events::publish_verification_event`.
  *
- * On-chain shape:
- * - topics: `(String("zk_verification"), String(proof_system), bool success)`
- * - value: a `Map<Symbol, Val>` with keys `success`, `proof_system`,
- *   `public_inputs_count`, `proof_length`, `anti_replay`, `failure_details`
- *   and `context`. `None` is encoded as `Void`. `failure_details` is a map
- *   with `error_type`, `description`, `failure_stage` (a `#[contracttype]`
- *   unit enum, i.e. `Vec[Symbol(<variant>)]`) and `additional_info` (a
- *   `ZkFailureContext` struct map or `Void`).
+ * On-chain shape (schema version 1):
+ * - topics: `(String("zk_verification"), String(protocol_tag), bool success)`
+ * - value: a `Map<Symbol, Val>` with keys `anti_replay_enabled`, `anti_replay_hit`,
+ *   `byte_offset`, `context`, `cycle_cost`, `error_code`, `failure_context`,
+ *   `failure_description`, `failure_error_type`, `invalid_input_index`,
+ *   `invalid_pair_index`, `invalid_point`, `pairing_count`, `proof_byte_length`,
+ *   `protocol_tag`, `public_input_count`, `schema_version`, `stage`, and `success`.
+ *   `Option::None` is encoded as `Void`.
  */
 
 import { type rpc, xdr } from "@stellar/stellar-sdk";
 
-import { ZkContractError, ZkSdkError, zkContractErrorFromName } from "./errors.js";
+import {
+  ZkContractError,
+  ZkSdkError,
+  zkContractErrorFromCode,
+  zkContractErrorFromName,
+} from "./errors.js";
 
 /** First topic of every `ZkVerificationEvent`. */
 export const ZK_VERIFICATION_TOPIC = "zk_verification";
+
+/** Supported `ZkVerificationEvent.schema_version`. */
+export const ZK_VERIFICATION_EVENT_SCHEMA_VERSION = 1;
 
 /** Stages of `soroban_zk_std::events::ZkVerificationStage`. */
 export const ZK_VERIFICATION_STAGES = [
@@ -46,7 +54,7 @@ export interface ZkFailureContext {
 export interface ZkVerificationFailure {
   /** The error name, e.g. `"ReplayDetected"` or `"PairingCheckFailed"`. */
   errorType: string;
-  /** The `ZkContractError` code for `errorType`, when it names one (`PairingCheckFailed` does not). */
+  /** The `ZkContractError` code for the failure, when it maps to one. */
   contractError?: ZkContractError;
   description: string;
   stage: ZkVerificationStage;
@@ -63,13 +71,19 @@ export interface ZkEventMeta {
   inSuccessfulContractCall?: boolean;
 }
 
-/** A decoded `soroban_zk_std::events::ZkVerificationEvent`. */
+/** A decoded `soroban_zk_std::events::ZkVerificationEvent` (schema version 1). */
 export interface ZkVerificationEvent {
+  schemaVersion: number;
   success: boolean;
   proofSystem: string;
   publicInputsCount: number;
   proofLength: number;
   antiReplay: boolean;
+  antiReplayHit: boolean;
+  stage: ZkVerificationStage | "None";
+  errorCode: number | null;
+  cycleCost: bigint;
+  pairingCount: number;
   failure: ZkVerificationFailure | null;
   context: string | null;
   meta: ZkEventMeta;
@@ -151,6 +165,11 @@ function optU32(v: xdr.ScVal | undefined, what: string): number | null {
   return u32(v, what);
 }
 
+function u64(v: xdr.ScVal | undefined, what: string): bigint {
+  if (!v || v.switch() !== T.scvU64()) fail(`${what} must be a u64`);
+  return BigInt(v.u64().toString());
+}
+
 /** Reads a `Map<Symbol, Val>` into a lookup by key name. */
 function symbolMap(v: xdr.ScVal | undefined, what: string): Map<string, xdr.ScVal> {
   if (!v || v.switch() !== T.scvMap()) fail(`${what} must be a map`);
@@ -163,46 +182,12 @@ function symbolMap(v: xdr.ScVal | undefined, what: string): Map<string, xdr.ScVa
   return out;
 }
 
-function stage(v: xdr.ScVal | undefined): ZkVerificationStage {
-  // `#[contracttype]` unit variants encode as `Vec[Symbol(name)]`.
-  if (!v || v.switch() !== T.scvVec()) fail("failure_stage must be an enum (Vec[Symbol])");
-  const items = v.vec() ?? [];
-  const head = items[0];
-  if (items.length !== 1 || !head || head.switch() !== T.scvSymbol()) {
-    fail("failure_stage must be a unit enum variant");
+function stageTag(v: xdr.ScVal | undefined): ZkVerificationStage | "None" {
+  const name = str(v, "stage");
+  if (name === "None" || (ZK_VERIFICATION_STAGES as readonly string[]).includes(name)) {
+    return name as ZkVerificationStage | "None";
   }
-  const name = head.sym().toString();
-  if (!(ZK_VERIFICATION_STAGES as readonly string[]).includes(name)) {
-    fail(`unknown failure_stage "${name}"`);
-  }
-  return name as ZkVerificationStage;
-}
-
-function failureContext(v: xdr.ScVal | undefined): ZkFailureContext | null {
-  if (!v || v.switch() === T.scvVoid()) return null;
-  const m = symbolMap(v, "additional_info");
-  return {
-    invalidInputIndex: optU32(m.get("invalid_input_index"), "invalid_input_index"),
-    byteOffset: optU32(m.get("byte_offset"), "byte_offset"),
-    invalidPoint: optStr(m.get("invalid_point"), "invalid_point"),
-    invalidPairIndex: optU32(m.get("invalid_pair_index"), "invalid_pair_index"),
-    contextInfo: optStr(m.get("context_info"), "context_info"),
-  };
-}
-
-function failureDetails(v: xdr.ScVal | undefined): ZkVerificationFailure | null {
-  if (!v || v.switch() === T.scvVoid()) return null;
-  const m = symbolMap(v, "failure_details");
-  const errorType = str(m.get("error_type"), "error_type");
-  const failure: ZkVerificationFailure = {
-    errorType,
-    description: str(m.get("description"), "description"),
-    stage: stage(m.get("failure_stage")),
-    additionalInfo: failureContext(m.get("additional_info")),
-  };
-  const contractError = zkContractErrorFromName(errorType);
-  if (contractError !== undefined) failure.contractError = contractError;
-  return failure;
+  fail(`unknown stage "${name}"`);
 }
 
 function meta(event: RpcContractEvent): ZkEventMeta {
@@ -241,36 +226,116 @@ export function isZkVerificationEvent(event: RpcContractEvent): boolean {
 /**
  * Decodes one RPC event into a {@link ZkVerificationEvent}.
  *
- * @throws ZkSdkError `INVALID_EVENT` if the event is not a `ZkVerificationEvent`
- *   or its payload does not match the on-chain shape (including topics that
- *   disagree with the payload's `proof_system` / `success`).
+ * @throws ZkSdkError `INVALID_EVENT` if the event is not a `ZkVerificationEvent`,
+ *   its `schema_version` is unsupported, or its payload does not match the on-chain
+ *   shape (including topics that disagree with `protocol_tag` / `success`).
  */
 export function parseZkVerificationEvent(event: RpcContractEvent): ZkVerificationEvent {
   if (event === null || typeof event !== "object") fail("expected an RPC event object");
   const topics = topicsOf(event);
   if (topics.length !== 3 || !isString(topics[0] as xdr.ScVal, ZK_VERIFICATION_TOPIC)) {
-    fail(`topics must be ("${ZK_VERIFICATION_TOPIC}", proof_system, success)`);
+    fail(`topics must be ("${ZK_VERIFICATION_TOPIC}", protocol_tag, success)`);
   }
-  const topicSystem = str(topics[1], "topic[1] (proof_system)");
+  const topicSystem = str(topics[1], "topic[1] (protocol_tag)");
   const topicSuccess = bool(topics[2], "topic[2] (success)");
 
   const m = symbolMap(toScVal(event.value, "value"), "value");
+
+  const schemaVersion = u32(m.get("schema_version"), "schema_version");
+  if (schemaVersion !== ZK_VERIFICATION_EVENT_SCHEMA_VERSION) {
+    fail(
+      `unsupported schema_version ${schemaVersion} (supported: ${ZK_VERIFICATION_EVENT_SCHEMA_VERSION})`,
+    );
+  }
+
+  const success = bool(m.get("success"), "success");
+  const proofSystem = str(m.get("protocol_tag"), "protocol_tag");
+  const publicInputsCount = u32(m.get("public_input_count"), "public_input_count");
+  const proofLength = u32(m.get("proof_byte_length"), "proof_byte_length");
+  const antiReplay = bool(m.get("anti_replay_enabled"), "anti_replay_enabled");
+  const antiReplayHit = bool(m.get("anti_replay_hit"), "anti_replay_hit");
+  const stage = stageTag(m.get("stage"));
+  const errorCode = optU32(m.get("error_code"), "error_code");
+  const cycleCost = u64(m.get("cycle_cost"), "cycle_cost");
+  const pairingCount = u32(m.get("pairing_count"), "pairing_count");
+  const failureErrorType = optStr(m.get("failure_error_type"), "failure_error_type");
+  const failureDescription = optStr(m.get("failure_description"), "failure_description");
+  const invalidInputIndex = optU32(m.get("invalid_input_index"), "invalid_input_index");
+  const byteOffset = optU32(m.get("byte_offset"), "byte_offset");
+  const invalidPoint = optStr(m.get("invalid_point"), "invalid_point");
+  const invalidPairIndex = optU32(m.get("invalid_pair_index"), "invalid_pair_index");
+  const failureContext = optStr(m.get("failure_context"), "failure_context");
+  const context = optStr(m.get("context"), "context");
+
+  const hasAdditionalInfo =
+    invalidInputIndex !== null ||
+    byteOffset !== null ||
+    invalidPoint !== null ||
+    invalidPairIndex !== null ||
+    failureContext !== null;
+
+  let failure: ZkVerificationFailure | null = null;
+  if (success) {
+    if (
+      stage !== "None" ||
+      errorCode !== null ||
+      failureErrorType !== null ||
+      failureDescription !== null ||
+      hasAdditionalInfo
+    ) {
+      fail("success must be true only when failure fields are None");
+    }
+  } else {
+    if (stage === "None") {
+      fail('failure event must have a verification stage other than "None"');
+    }
+    if (failureErrorType === null) {
+      fail("failure_error_type must be a String when success is false");
+    }
+    if (failureDescription === null) {
+      fail("failure_description must be a String when success is false");
+    }
+    failure = {
+      errorType: failureErrorType,
+      description: failureDescription,
+      stage,
+      additionalInfo: hasAdditionalInfo
+        ? {
+            invalidInputIndex,
+            byteOffset,
+            invalidPoint,
+            invalidPairIndex,
+            contextInfo: failureContext,
+          }
+        : null,
+    };
+    const contractError =
+      zkContractErrorFromName(failureErrorType) ??
+      (errorCode !== null ? zkContractErrorFromCode(errorCode) : undefined);
+    if (contractError !== undefined) {
+      failure.contractError = contractError;
+    }
+  }
+
   const decoded: ZkVerificationEvent = {
-    success: bool(m.get("success"), "success"),
-    proofSystem: str(m.get("proof_system"), "proof_system"),
-    publicInputsCount: u32(m.get("public_inputs_count"), "public_inputs_count"),
-    proofLength: u32(m.get("proof_length"), "proof_length"),
-    antiReplay: bool(m.get("anti_replay"), "anti_replay"),
-    failure: failureDetails(m.get("failure_details")),
-    context: optStr(m.get("context"), "context"),
+    schemaVersion,
+    success,
+    proofSystem,
+    publicInputsCount,
+    proofLength,
+    antiReplay,
+    antiReplayHit,
+    stage,
+    errorCode,
+    cycleCost,
+    pairingCount,
+    failure,
+    context,
     meta: meta(event),
   };
 
   if (decoded.proofSystem !== topicSystem || decoded.success !== topicSuccess) {
-    fail("topics disagree with the payload's proof_system/success");
-  }
-  if (decoded.success !== (decoded.failure === null)) {
-    fail("success must be true exactly when failure_details is None");
+    fail("topics disagree with the payload's protocol_tag/success");
   }
   return decoded;
 }
