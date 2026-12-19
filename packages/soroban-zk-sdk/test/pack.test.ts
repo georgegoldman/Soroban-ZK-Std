@@ -9,9 +9,13 @@ import {
   isOnG1Curve,
   packGroth16Proof,
   packPublicSignals,
+  packPublicSignalsBytes,
   packPublicSignalsVec,
   packVerifyingKey,
+  PUBLIC_INPUT_SIZE,
+  unpackPublicSignals,
   VERIFYING_KEY_HEADER_SIZE,
+  type FieldElementLike,
   ZkSdkError,
 } from "../src/index.js";
 import { clone, type Groth16Fixture, loadJson, toHex } from "./helpers.js";
@@ -194,5 +198,132 @@ describe("packPublicSignals", () => {
     expect(Buffer.from(proofArg.bytes()).toString("hex")).toBe(fx.proofHex);
     expect(inputsArg.toXDR("base64")).toBe(vec.toXDR("base64"));
     expect(replayArg.b()).toBe(true);
+  });
+});
+
+// ── Round-trip tests: packing and unpacking public inputs is lossless ────────
+
+/**
+ * Expected flat layout recomputed independently of `writeU256BE`: one 64-hex-
+ * character big-endian word per input, concatenated (the layout Rust
+ * `nullifier::inputs_to_bytes` builds from `U256::to_be_bytes`).
+ */
+function expectedInputsBytes(values: readonly bigint[]): Uint8Array {
+  const hex = values.map((v) => v.toString(16).padStart(PUBLIC_INPUT_SIZE * 2, "0")).join("");
+  return new Uint8Array(Buffer.from(hex, "hex"));
+}
+
+/** Deterministic pseudo-random signals below `r`, seeded per issue #925. */
+function pseudoRandomSignals(count: number): bigint[] {
+  const out: bigint[] = [];
+  let state = 0x925n;
+  for (let i = 0; i < count; i++) {
+    state = (6364136223846793005n * state + 1442695040888963407n) % r;
+    out.push(state);
+  }
+  return out;
+}
+
+describe("public inputs round trip", () => {
+  it("round-trips random inputs through both the Vec<U256> and the byte layout", () => {
+    const signals = [0n, r - 1n, 1n, ...pseudoRandomSignals(48)];
+    const bytes = packPublicSignalsBytes(signals);
+
+    // ScVal direction: signals → Vec<U256> ScVals → bigints.
+    expect(packPublicSignals(signals).map((v) => scValToBigInt(v))).toEqual(signals);
+
+    // Byte direction: signals → inputs_to_bytes layout → bigints → bytes again.
+    expect(bytes).toBeInstanceOf(Uint8Array);
+    expect(bytes.length).toBe(signals.length * PUBLIC_INPUT_SIZE);
+    expect(unpackPublicSignals(bytes)).toEqual(signals);
+    expect(toHex(packPublicSignalsBytes(unpackPublicSignals(bytes)))).toBe(toHex(bytes));
+
+    // The two layouts describe the same inputs: repacked ScVals are identical.
+    expect(packPublicSignalsVec(unpackPublicSignals(bytes)).toXDR("base64")).toBe(
+      packPublicSignalsVec(signals).toXDR("base64"),
+    );
+  });
+
+  it("is lossless for decimal strings, hex strings, bigints and safe numbers", () => {
+    const signals = [0n, r - 1n, ...pseudoRandomSignals(16)];
+    const encodings: readonly FieldElementLike[][] = [
+      signals.map((v) => v.toString()),
+      signals.map((v) => `0x${v.toString(16)}`),
+      signals,
+      signals.map((v) => (v <= 0xffffn ? Number(v) : v)),
+    ];
+    for (const encoded of encodings) {
+      expect(packPublicSignals(encoded).map((v) => scValToBigInt(v))).toEqual(signals);
+      expect(toHex(packPublicSignalsBytes(encoded))).toBe(toHex(expectedInputsBytes(signals)));
+    }
+  });
+
+  it("round-trips an empty list of public inputs", () => {
+    expect(packPublicSignalsBytes([])).toEqual(new Uint8Array(0));
+    expect(unpackPublicSignals(new Uint8Array(0))).toEqual([]);
+    expect(packPublicSignalsVec([]).vec()?.length).toBe(0);
+    expect(toHex(packPublicSignalsBytes(unpackPublicSignals(new Uint8Array(0))))).toBe("");
+  });
+
+  it("round-trips a maximum-size list (1024 inputs, 32 KiB of wire bytes)", () => {
+    // Larger lists exceed Soroban's XDR entry and budget limits on-chain, so
+    // this exercises the largest list the SDK clients realistically build.
+    const signals = [0n, r - 1n, ...pseudoRandomSignals(1022)];
+    expect(signals.length).toBe(1024);
+    const bytes = packPublicSignalsBytes(signals);
+    expect(bytes.length).toBe(1024 * PUBLIC_INPUT_SIZE);
+    expect(unpackPublicSignals(bytes)).toEqual(signals);
+    expect(packPublicSignals(signals).length).toBe(1024);
+    expect(toHex(packPublicSignalsBytes(unpackPublicSignals(bytes)))).toBe(toHex(bytes));
+  });
+
+  it("matches the byte layout Rust inputs_to_bytes produces", () => {
+    // Mirrors nullifier.rs `inputs_to_bytes_serialises_correctly`:
+    // vec![U256(0), U256(1)] serialises to 64 bytes, second word 0x01.
+    expect(toHex(packPublicSignalsBytes([0n, 1n]))).toBe(
+      `${"0".repeat(PUBLIC_INPUT_SIZE * 2)}${"0".repeat(PUBLIC_INPUT_SIZE * 2 - 1)}1`,
+    );
+    expect(toHex(packPublicSignalsBytes(["0", "1"]))).toBe(
+      toHex(expectedInputsBytes([0n, 1n])),
+    );
+
+    // Independent recomputation of the Rust layout for random inputs.
+    const signals = pseudoRandomSignals(32);
+    expect(toHex(packPublicSignalsBytes(signals))).toBe(toHex(expectedInputsBytes(signals)));
+
+    // The fixture's on-chain public input (9) round-trips too.
+    expect(toHex(packPublicSignalsBytes(fx.publicSignals))).toBe(toHex(expectedInputsBytes([9n])));
+    expect(unpackPublicSignals(packPublicSignalsBytes(fx.publicSignals))).toEqual([9n]);
+  });
+
+  it("rejects unpack inputs that are not the Rust layout", () => {
+    expectSdkError(() => unpackPublicSignals("00" as never), "INVALID_ARGUMENT", /Uint8Array/);
+    expectSdkError(
+      () => unpackPublicSignals(new Uint8Array(PUBLIC_INPUT_SIZE - 1)),
+      "INVALID_ARGUMENT",
+      /not a multiple of 32/,
+    );
+    expectSdkError(
+      () => unpackPublicSignals(new Uint8Array(PUBLIC_INPUT_SIZE + 1)),
+      "INVALID_ARGUMENT",
+      /not a multiple of 32/,
+    );
+
+    // A word equal to r is the encoding of an out-of-range input: the Rust
+    // verifier rejects it with InvalidFieldElement, and so does the SDK.
+    expectSdkError(
+      () => unpackPublicSignals(expectedInputsBytes([r])),
+      "INVALID_FIELD_ELEMENT",
+      /public input \[0\]/,
+    );
+    expectSdkError(
+      () => unpackPublicSignals(expectedInputsBytes([0n, r])),
+      "INVALID_FIELD_ELEMENT",
+      /public input \[1\]/,
+    );
+
+    // The byte packer shares the signal validation of packPublicSignals.
+    expectSdkError(() => packPublicSignalsBytes([r.toString()]), "INVALID_FIELD_ELEMENT", /public signal \[0\]/);
+    expectSdkError(() => packPublicSignalsBytes(["1", "2"], { expectedCount: 1 }), "INVALID_ARGUMENT", /expected 1, got 2/);
   });
 });

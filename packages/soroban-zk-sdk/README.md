@@ -76,6 +76,9 @@ for (const ev of parseZkVerificationEvents(res)) {
 | Groth16 proof | `A ‖ B ‖ C` (256) |
 | Verifying key | `α ‖ β ‖ γ ‖ δ ‖ len(IC) u32 BE ‖ IC…` (452 + 64·len(IC)) |
 | Public signals | `Vec<U256>`, each `< r` |
+| Public inputs bytes | `U256.to_be_bytes ‖ …`, 32 bytes per element, no separators (Rust `nullifier::inputs_to_bytes`) |
+
+`packPublicSignalsBytes` packs public signals into that flat byte layout, and `unpackPublicSignals` decodes it back into the same elements `packPublicSignals` accepts, so signals → bytes → signals and bytes → signals → bytes are both lossless.
 
 Client-side checks cover the following. Coordinates must be `< q` and signals `< r`. Points must be affine, and they must lie on the G1 curve or the G2 twist, which also rejects the `(0, 0)` identity encoding. The protocol and curve must be `groth16` / BN254. `nPublic` must equal `IC.length - 1`. Prime-order subgroup membership is still checked on-chain.
 

@@ -32,6 +32,7 @@ export {
   G1_POINT_SIZE,
   G2_POINT_SIZE,
   GROTH16_PROOF_SIZE,
+  PUBLIC_INPUT_SIZE,
   VERIFYING_KEY_HEADER_SIZE,
   type SnarkjsG1,
   type SnarkjsG2,
@@ -42,6 +43,8 @@ export {
   packVerifyingKey,
   packPublicSignals,
   packPublicSignalsVec,
+  packPublicSignalsBytes,
+  unpackPublicSignals,
   buildVerifyProofArgs,
 } from "./pack.js";
 
