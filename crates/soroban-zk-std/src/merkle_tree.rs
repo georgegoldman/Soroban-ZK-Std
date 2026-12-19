@@ -634,6 +634,15 @@ mod tests {
     }
 
     #[test]
+    fn zero_hash_rejects_levels_above_max_depth() {
+        let e = env();
+        assert!(zero_hash(&e, 0).is_ok());
+        assert!(zero_hash(&e, MAX_DEPTH).is_ok());
+        assert_eq!(zero_hash(&e, MAX_DEPTH + 1), Err(ZkError::InvalidInput));
+        assert_eq!(zero_hash(&e, usize::MAX), Err(ZkError::InvalidInput));
+    }
+
+    #[test]
     fn rejects_unsupported_parameters() {
         let e = env();
         assert!(IncrementalMerkleTree::<0>::new(&e, 0).is_err());
