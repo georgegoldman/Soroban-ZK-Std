@@ -26,14 +26,98 @@ use crate::ZkContractError;
 const PROOF_SYSTEM: &str = "groth16";
 const PROOF_LEN: u32 = 256;
 
-/// Verifies a 256-byte Groth16 proof (`A || B || C`) against a constant
-/// verifying key, publishing a structured [`ZkVerificationEvent`].
+/// Verifies a 256-byte Groth16 proof (`A || B || C`) against a static
+/// [`Groth16VerifyingKey`], publishing a structured [`ZkVerificationEvent`].
 ///
-/// * `Ok(true)` – the proof verified (and, with `anti_replay`, its nullifier
-///   was recorded).
+/// # Parameters
+///
+/// * `env` – Soroban contract execution environment.
+/// * `vk` – Groth16 verifying key (typically embedded at compile time via
+///   `include_snarkjs_vk!`).
+/// * `proof` – 256-byte big-endian encoded proof (`A || B || C`, with `A` and
+///   `C` in G1 and `B` in G2).
+/// * `public_inputs` – public inputs as Soroban [`U256`] values; must have
+///   length `vk.ic.len() - 1` and each value must be strictly less than the
+///   BN254 scalar field modulus `r`.
+/// * `anti_replay` – when `true`, enables nullifier-based replay protection
+///   via [`crate::nullifier`].
+///
+/// # Replay Protection
+///
+/// When `anti_replay` is `true`, this function checks and updates the
+/// persistent nullifier registry in [`crate::nullifier::NullifierStore`]
+/// (see [`crate::nullifier`]):
+///
+/// 1. Before running the pairing check, it rejects already-spent
+///    `(proof, public_inputs)` pairs with [`ZkContractError::ReplayDetected`].
+/// 2. After a successful pairing check (`Ok(true)`), it records the SHA-256
+///    nullifier in `StorageType::Persistent` so subsequent submissions are
+///    rejected and [`is_proof_spent`] returns `true`.
+/// 3. Failed verifications (`Ok(false)` or `Err(_)`) do **not** record a
+///    nullifier.
+///
+/// # Returns
+///
+/// * `Ok(true)` – the proof verified (and, when `anti_replay` is `true`, its
+///   nullifier was recorded).
 /// * `Ok(false)` – well-formed proof whose pairing check failed.
-/// * `Err(_)` – replayed proof, malformed proof, invalid public input,
-///   wrong number of inputs, host or storage failure.
+///
+/// # Errors
+///
+/// * [`ZkContractError::ReplayDetected`] – `anti_replay` is `true` and this
+///   `(proof, public_inputs)` pair was already accepted.
+/// * [`ZkContractError::DeserializationError`] – `proof` does not encode valid
+///   BN254 curve/subgroup points.
+/// * [`ZkContractError::InvalidInput`] – `vk.ic` is empty or
+///   `public_inputs.len() != vk.ic.len() - 1`.
+/// * [`ZkContractError::InvalidFieldElement`] – a public input is greater than
+///   or equal to the BN254 scalar field modulus.
+/// * [`ZkContractError::HostError`] – the underlying pairing host call failed.
+/// * [`ZkContractError::StorageError`] – persisting the nullifier failed.
+///
+/// # Examples
+///
+/// ```
+/// use soroban_sdk::{contract, contractimpl, vec, BytesN, Env, Vec, U256};
+/// use soroban_zk_std::groth16::Groth16VerifyingKey;
+/// use soroban_zk_std::verifier::verify_groth16;
+/// use soroban_zk_std::vk::{G1_GENERATOR, G2_GENERATOR};
+/// use soroban_zk_std::ZkContractError;
+///
+/// const VK: Groth16VerifyingKey<'static> = Groth16VerifyingKey {
+///     alpha_g1: G1_GENERATOR,
+///     beta_g2: G2_GENERATOR,
+///     gamma_g2: G2_GENERATOR,
+///     delta_g2: G2_GENERATOR,
+///     ic: &[G1_GENERATOR, G1_GENERATOR],
+/// };
+///
+/// #[contract]
+/// pub struct MinimalVerifier;
+///
+/// #[contractimpl]
+/// impl MinimalVerifier {
+///     pub fn verify(
+///         env: Env,
+///         proof: BytesN<256>,
+///         public_inputs: Vec<U256>,
+///     ) -> Result<bool, ZkContractError> {
+///         verify_groth16(&env, &VK, &proof, &public_inputs, true)
+///     }
+/// }
+///
+/// let env = Env::default();
+/// let id = env.register(MinimalVerifier, ());
+/// let client = MinimalVerifierClient::new(&env, &id);
+///
+/// // An invalid proof buffer is rejected cleanly without panicking.
+/// let proof = BytesN::from_array(&env, &[0xffu8; 256]);
+/// let inputs = vec![&env, U256::from_u128(&env, 1)];
+/// assert_eq!(
+///     client.try_verify(&proof, &inputs),
+///     Err(Ok(ZkContractError::DeserializationError))
+/// );
+/// ```
 pub fn verify_groth16(
     env: &Env,
     vk: &Groth16VerifyingKey<'_>,
@@ -153,8 +237,43 @@ pub fn verify_groth16(
     Ok(true)
 }
 
-/// Returns `true` if `proof` + `public_inputs` were already accepted by a
-/// verifier with `anti_replay = true`.
+/// Returns `true` if `(proof, public_inputs)` has already been accepted and
+/// recorded by [`verify_groth16`] with `anti_replay = true` (or directly via
+/// [`crate::nullifier::NullifierStore::mark_spent`]).
+///
+/// This is a read-only check against the persistent nullifier registry in
+/// [`crate::nullifier`]; it does not modify storage or emit events.
+///
+/// # Parameters
+///
+/// * `env` – Soroban contract execution environment.
+/// * `proof` – 256-byte Groth16 proof.
+/// * `public_inputs` – public inputs paired with `proof`.
+///
+/// # Examples
+///
+/// ```
+/// use soroban_sdk::{contract, contractimpl, vec, BytesN, Env, Vec, U256};
+/// use soroban_zk_std::verifier::is_proof_spent;
+///
+/// #[contract]
+/// pub struct NullifierQuery;
+///
+/// #[contractimpl]
+/// impl NullifierQuery {
+///     pub fn spent(env: Env, proof: BytesN<256>, public_inputs: Vec<U256>) -> bool {
+///         is_proof_spent(&env, &proof, &public_inputs)
+///     }
+/// }
+///
+/// let env = Env::default();
+/// let id = env.register(NullifierQuery, ());
+/// let client = NullifierQueryClient::new(&env, &id);
+///
+/// let proof = BytesN::from_array(&env, &[0u8; 256]);
+/// let inputs = vec![&env, U256::from_u128(&env, 1)];
+/// assert!(!client.spent(&proof, &inputs));
+/// ```
 pub fn is_proof_spent(env: &Env, proof: &BytesN<256>, public_inputs: &Vec<U256>) -> bool {
     let proof_bytes: Bytes = proof.clone().into();
     let buf = inputs_to_bytes(env, public_inputs);
