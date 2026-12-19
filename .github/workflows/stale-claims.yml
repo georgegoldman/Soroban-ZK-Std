@@ -1,0 +1,236 @@
+name: Stale Claim Nudge
+
+# Nudges and then unassigns inactive issue claims so unclaimed work can be
+# picked up by other contributors (issue #978).
+#
+# Policy:
+#   - 14 days without a linked PR or any issue activity -> post a nudge comment
+#   - 7 days after the nudge with still no activity      -> unassign
+#   - Issues labelled `critical` or `security` are exempt
+#
+# Uses the preinstalled `gh` CLI with the workflow's GITHUB_TOKEN; no
+# third-party actions are used. All PR/issue fields are passed through env vars
+# and never interpolated into shell commands.
+
+on:
+  schedule:
+    # Daily at 03:17 UTC (off-peak; avoids the top-of-hour cron stampede).
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: read
+
+concurrency:
+  group: stale-claims
+  cancel-in-progress: false
+
+env:
+  # Thresholds (days). Bump here, not inline.
+  NUDGE_AFTER_DAYS: "14"
+  UNASSIGN_AFTER_DAYS: "7"
+  # Labels that exempt an issue from nudging/unassignment.
+  EXEMPT_LABELS: "critical,security"
+  # Hidden marker so re-runs never double-comment.
+  NUDGE_MARKER: "<!-- stale-claim-nudge -->"
+
+jobs:
+  stale-claims:
+    name: Nudge and unassign inactive claims
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout (trusted scan only, no credentials persisted)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Pre-build malware gate
+        run: python3 scripts/check-malware.py --root "$GITHUB_WORKSPACE"
+
+      - name: Run stale-claims sweep
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          export GH_PAGER=cat
+          python3 - <<'PY_EOF'
+          #!/usr/bin/env python3
+          """Stale-claim nudge/unassign sweep.
+
+          Reads the open-issue list via `gh api`, inspects each issue's timeline
+          for a linked PR, then either posts a nudge comment or unassigns.
+          """
+          import json
+          import os
+          import subprocess
+          import sys
+          from datetime import datetime, timezone
+
+          REPO = os.environ["REPO"]
+          NUDGE_AFTER_DAYS = int(os.environ.get("NUDGE_AFTER_DAYS", "14"))
+          UNASSIGN_AFTER_DAYS = int(os.environ.get("UNASSIGN_AFTER_DAYS", "7"))
+          EXEMPT_LABELS = {
+              l.strip().lower()
+              for l in os.environ.get("EXEMPT_LABELS", "critical,security").split(",")
+              if l.strip()
+          }
+          MARKER = os.environ.get("NUDGE_MARKER", "<!-- stale-claim-nudge -->")
+
+
+          def gh(*args):
+              """Run `gh api` and return parsed JSON (handles --paginate)."""
+              out = subprocess.run(
+                  ["gh", "api", *args], check=True, capture_output=True, text=True
+              ).stdout.strip()
+              if not out:
+                  return []
+              dec, idx, items = json.JSONDecoder(), 0, []
+              while idx < len(out):
+                  obj, end = dec.raw_decode(out, idx)
+                  items.extend(obj if isinstance(obj, list) else [obj])
+                  idx = end
+                  while idx < len(out) and out[idx] in " \r\n\t":
+                      idx += 1
+              return items
+
+
+          def parse_ts(s):
+              """Parse a GitHub ISO-8601 timestamp into an aware UTC datetime."""
+              return datetime.fromisoformat(s.replace("Z", "+00:00")).astimezone(timezone.utc)
+
+
+          def now_utc():
+              return datetime.now(timezone.utc)
+
+
+          def has_linked_pr(timeline, assignee):
+              """Return True if timeline contains a cross-referenced PR opened by assignee."""
+              for ev in timeline:
+                  if ev.get("event") != "cross-referenced":
+                      continue
+                  src = ev.get("source") or {}
+                  issue = src.get("issue") or {}
+                  if not issue.get("pull_request"):
+                      continue
+                  author = (issue.get("user") or {}).get("login")
+                  state = issue.get("state")
+                  if author == assignee and state in ("open", "draft"):
+                      return True
+              return False
+
+
+          def last_activity(issue, timeline):
+              """Latest activity timestamp: issue updated_at, or any comment."""
+              ts = [parse_ts(issue["updated_at"])]
+              for ev in timeline:
+                  t = ev.get("created_at")
+                  if t:
+                      ts.append(parse_ts(t))
+              return max(ts)
+
+
+          def last_nudge(timeline):
+              """Return the timestamp of the most recent nudge comment, or None."""
+              latest = None
+              for ev in timeline:
+                  if ev.get("event") != "commented":
+                      continue
+                  body = (ev.get("body") or "")
+                  if MARKER in body and ev.get("created_at"):
+                      t = parse_ts(ev["created_at"])
+                      if latest is None or t > latest:
+                          latest = t
+              return latest
+
+
+          def is_exempt(issue):
+              labels = {l["name"].lower() for l in issue.get("labels", [])}
+              return bool(labels & EXEMPT_LABELS)
+
+
+          def post_nudge(issue_number, assignee, days):
+              body = (
+                  f"{MARKER}\n"
+                  f"Hi @{assignee}, this issue has been claimed for {days} days "
+                  "with no linked PR or activity. If you're still working on it, "
+                  "please push a WIP PR or leave a comment. Otherwise it will be "
+                  f"unassigned in {UNASSIGN_AFTER_DAYS} days so another contributor "
+                  "can pick it up."
+              )
+              subprocess.run(
+                  ["gh", "api", "-X", "POST",
+                   f"repos/{REPO}/issues/{issue_number}/comments",
+                   "-f", f"body={body}"],
+                  check=True, capture_output=True, text=True,
+              )
+
+
+          def unassign(issue_number, assignee):
+              subprocess.run(
+                  ["gh", "api", "-X", "DELETE",
+                   f"repos/{REPO}/issues/{issue_number}/assignees",
+                   "-f", f"assignees[]={assignee}"],
+                  check=True, capture_output=True, text=True,
+              )
+
+
+          def main():
+              issues = gh("--paginate", f"repos/{REPO}/issues?state=open&per_page=100")
+              nudged = unassigned = skipped = 0
+              for issue in issues:
+                  if issue.get("pull_request"):
+                      continue
+                  if is_exempt(issue):
+                      skipped += 1
+                      continue
+                  assignees = issue.get("assignees") or []
+                  if not assignees:
+                      skipped += 1
+                      continue
+                  number = issue["number"]
+                  timeline = gh("--paginate",
+                                f"repos/{REPO}/issues/{number}/timeline?per_page=100")
+                  assignee_logins = {a["login"] for a in assignees}
+                  # Only consider the issue if EVERY assignee is stale.
+                  stale_all = True
+                  nudged_any = False
+                  for login in sorted(assignee_logins):
+                      if has_linked_pr(timeline, login):
+                          stale_all = False
+                          break
+                      last = last_activity(issue, timeline)
+                      age_days = (now_utc() - last).total_seconds() / 86400.0
+                      if age_days < NUDGE_AFTER_DAYS:
+                          stale_all = False
+                          break
+                      nudge_ts = last_nudge(timeline)
+                      if nudge_ts is not None:
+                          since = (now_utc() - nudge_ts).total_seconds() / 86400.0
+                          if since >= UNASSIGN_AFTER_DAYS:
+                              unassign(number, login)
+                              unassigned += 1
+                              nudged_any = True
+                              break
+                          else:
+                              nudged_any = True  # already nudged, still waiting
+                      else:
+                          post_nudge(number, login, NUDGE_AFTER_DAYS)
+                          nudged += 1
+                          nudged_any = True
+                          break
+                  if not stale_all:
+                      skipped += 1
+                  elif not nudged_any:
+                      skipped += 1
+              print(
+                  f"stale-claims: nudged={nudged} unassigned={unassigned} "
+                  f"skipped={skipped} (exempt labels: {sorted(EXEMPT_LABELS)})"
+              )
+
+
+          if __name__ == "__main__":
+              sys.exit(main())
+          PY_EOF
