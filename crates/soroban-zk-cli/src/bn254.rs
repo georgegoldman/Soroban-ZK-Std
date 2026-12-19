@@ -100,7 +100,14 @@ pub fn parse_uint_str(s: &str) -> Option<[u8; 32]> {
     Some(out)
 }
 
-/// Decodes a hex string (optional `0x`, surrounding whitespace ignored).
+/// Decodes a hex string into bytes.
+///
+/// Handles the shapes every CLI input path accepts: an optional lowercase
+/// `0x` or uppercase `0X` prefix, surrounding whitespace (trimmed), and mixed
+/// upper / lower hex digits. Returns `None` when the digit count is odd or any
+/// character is not a hex digit; an empty payload (including a bare `0x`)
+/// decodes to the empty vector. Use [`encode_hex`] to render the bytes back
+/// as unprefixed lower-case hex, which this function accepts again.
 pub fn decode_hex(s: &str) -> Option<Vec<u8>> {
     let s = s.trim();
     let s = s
@@ -120,7 +127,8 @@ pub fn decode_hex(s: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// Lower-case hex encoding without a prefix.
+/// Lower-case hex encoding without a prefix; the exact inverse of what
+/// [`decode_hex`] accepts for the same bytes.
 pub fn encode_hex(bytes: &[u8]) -> String {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
     let mut s = String::with_capacity(bytes.len() * 2);
@@ -253,11 +261,71 @@ mod tests {
     }
 
     #[test]
-    fn hex_round_trip() {
+    fn hex_round_trip_known_bytes() {
         let bytes = [0u8, 1, 0xab, 0xff];
-        assert_eq!(decode_hex(&encode_hex(&bytes)), Some(bytes.to_vec()));
-        assert_eq!(decode_hex("0x0g"), None);
-        assert_eq!(decode_hex("abc"), None);
+        let hex = encode_hex(&bytes);
+        assert_eq!(hex, "0001abff");
+        assert_eq!(decode_hex(&hex), Some(bytes.to_vec()));
+        assert_eq!(encode_hex(&[]), "");
+        assert_eq!(decode_hex(""), Some(Vec::new()));
+        assert_eq!(decode_hex("0x"), Some(Vec::new()));
+        assert_eq!(decode_hex("0X"), Some(Vec::new()));
+    }
+
+    #[test]
+    fn hex_round_trips_random_byte_vectors() {
+        // Deterministic xorshift64 stream: no test-only dependency, and the
+        // same vectors exercise every length class the CLI reads (field
+        // words, 64-byte G1 and 128-byte G2 points, proofs, long hex dumps).
+        let mut state = 0x916u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for len in [0usize, 1, 2, 3, 31, 32, 33, 64, 96, 128, 256, 257] {
+            let bytes: Vec<u8> = (0..len).map(|_| (next() >> 32) as u8).collect();
+            let hex = encode_hex(&bytes);
+            assert_eq!(hex.len(), len * 2, "length {len}");
+            assert!(
+                hex.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
+                "length {len}"
+            );
+            assert_eq!(decode_hex(&hex), Some(bytes.clone()), "length {len}");
+            // The prefixed form of the same text decodes to the same bytes.
+            let prefixed = format!("0x{hex}");
+            assert_eq!(decode_hex(&prefixed), Some(bytes), "length {len}");
+        }
+    }
+
+    #[test]
+    fn hex_rejects_odd_lengths_and_non_hex_characters() {
+        // Odd digit counts, bare or prefixed.
+        for bad in ["0", "abc", "0x1", "0xabc", "deadbeef0", "0X001"] {
+            assert_eq!(decode_hex(bad), None, "`{bad}` should be rejected");
+        }
+        // Even digit counts still fail on any non-hex character.
+        for bad in ["0g", "0x0g", "zz", "0xzz", "12.4", "!!", "-1", "0x+1"] {
+            assert_eq!(decode_hex(bad), None, "`{bad}` should be rejected");
+        }
+    }
+
+    #[test]
+    fn hex_0x_prefix_whitespace_and_case_handling() {
+        let expect = Some(vec![0x00u8, 0xff, 0xab, 0xcd]);
+        // Bare, lowercase- and uppercase-prefixed, uppercase `0X` prefix.
+        assert_eq!(decode_hex("00ffabcd"), expect);
+        assert_eq!(decode_hex("0x00ffabcd"), expect);
+        assert_eq!(decode_hex("0X00ffabcd"), expect);
+        // Upper-case hex digits decode to the same bytes as lower-case ones.
+        assert_eq!(decode_hex("00FFABCD"), expect);
+        assert_eq!(decode_hex("0x00FFABCD"), expect);
+        // Surrounding whitespace is ignored, with or without the prefix.
+        assert_eq!(decode_hex("  00ffabcd\t"), expect);
+        assert_eq!(decode_hex("\n0x00ffabcd "), expect);
+        // Only a leading `0x` is a prefix: `x` inside the payload is invalid.
+        assert_eq!(decode_hex("00x0"), None);
     }
 
     #[test]
