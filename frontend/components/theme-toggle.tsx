@@ -10,9 +10,10 @@ export function ThemeToggle() {
     <button
       onClick={() => setTheme(theme === "light" ? "dark" : "light")}
       className="border-2 border-neutral-200 dark:border-neutral-800 p-2 rounded-full hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors flex items-center justify-center h-10 w-10"
-      aria-label="Toggle theme"
+      aria-label={theme === "light" ? "Switch to dark mode" : "Switch to light mode"}
+      aria-pressed={theme === "dark"}
     >
-      <span className="sr-only">Toggle theme</span>
+      <span className="sr-only">{theme === "light" ? "Switch to dark mode" : "Switch to light mode"}</span>
       {/* Sun Icon (shown in dark mode, switches to light) */}
       <svg
         className="w-5 h-5 hidden dark:block text-white"
