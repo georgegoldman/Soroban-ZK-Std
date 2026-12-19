@@ -272,7 +272,7 @@ pub fn compress_g1(
     let mut out = [0u8; G1_COMPRESSED_SIZE];
     out.copy_from_slice(&uncompressed[0..48]);
     out[0] |= 0x80; // compression flag
-    if &uncompressed[48..96] > &BLS12_381_FP_HALF_MODULUS_BE[..] {
+    if uncompressed[48..96] > BLS12_381_FP_HALF_MODULUS_BE[..] {
         out[0] |= 0x20; // sort flag: y is lexicographically largest
     }
     Ok(out)
@@ -768,11 +768,11 @@ mod tests {
         // We can compute omega_4 = g^((r-1)/4) or use a known 4th root of unity:
         // In BLS12-381 Fr, let's compute omega = 7^((r-1)/4) using repeated squaring via fr_pow.
         // Easier: omega_4 = sqrt(-1) mod r. Let's use the exact 4th root of unity in BLS12-381 Fr:
-        // 0x16a2a19edfe81f20d09b681922c813b4b63683508c2280b93829971f439f0d2b
+        // 0x000000008d51ccce760304d0ec030002760300000001000000000000
         let omega_4: [u8; 32] = [
-            0x16, 0xa2, 0xa1, 0x9e, 0xdf, 0xe8, 0x1f, 0x20, 0xd0, 0x9b, 0x68, 0x19, 0x22, 0xc8,
-            0x13, 0xb4, 0xb6, 0x36, 0x83, 0x50, 0x8c, 0x22, 0x80, 0xb9, 0x38, 0x29, 0x97, 0x1f,
-            0x43, 0x9f, 0x0d, 0x2b,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x8d, 0x51, 0xcc, 0xce, 0x76, 0x03,
+            0x04, 0xd0, 0xec, 0x03, 0x00, 0x02, 0x76, 0x03, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00,
         ];
         let w = parse_fr(&env, &omega_4).unwrap();
         let one = Bls12381Fr::from_u256(U256::from_u32(&env, 1));

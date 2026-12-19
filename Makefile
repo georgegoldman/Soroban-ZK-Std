@@ -66,13 +66,19 @@ test-release:
 # ── WASM ─────────────────────────────────────────────────────────────────────
 build-wasm:
 	@echo "Building Soroban WASM contracts..."
-	cargo build --target wasm32v1-none --release -p shielded-asset-template -p verifier-sample
+	@set -e; \
+	for dir in contracts/*/; do \
+		[ -f "$$dir/Cargo.toml" ] || continue; \
+		contract=$$(basename "$$dir"); \
+		echo "  Building $$contract..."; \
+		SOROBAN_SDK_BUILD_SYSTEM_SUPPORTS_SPEC_SHAKING_V2=1 cargo build --target wasm32v1-none --release -p "$$contract"; \
+	done
 
 
 # CI builds the verifier-sample contract specifically.
 build-wasm-verifier:
 	@echo "Building verifier-sample contract WASM..."
-	cargo build --target wasm32v1-none --release -p verifier-sample
+	SOROBAN_SDK_BUILD_SYSTEM_SUPPORTS_SPEC_SHAKING_V2=1 cargo build --target wasm32v1-none --release -p verifier-sample
 
 # Report sizes of all contract WASM artifacts in the release directory.
 # The core math module target is < 12 KB per issue #4.
@@ -86,19 +92,26 @@ wasm-size: build-wasm
 		done
 	@echo "Target: core math module < 12 KB"
 
-# Enforce the 64 KB Soroban contract limit on verifier-sample, exactly like CI.
-wasm-size-check: build-wasm-verifier
-	@WASM=target/wasm32v1-none/release/verifier_sample.wasm; \
-	if [ ! -f "$$WASM" ]; then \
-		echo "❌ Error: $$WASM not found!"; exit 1; \
-	fi; \
-	SIZE=$$(wc -c < "$$WASM"); MAX=65536; \
-	echo "WASM size: $$SIZE bytes / $$MAX bytes max"; \
-	if [ $$SIZE -gt $$MAX ]; then \
-		echo "❌ CRITICAL: WASM exceeds 64KB limit ($$SIZE bytes)"; exit 1; \
-	else \
-		echo "✅ SUCCESS: $$SIZE bytes — within limit"; \
-	fi
+# Enforce the 64 KB Soroban contract limit on every contract, exactly like CI.
+wasm-size-check: build-wasm
+	@set -e; \
+	MAX=65536; \
+	for dir in contracts/*/; do \
+		[ -f "$$dir/Cargo.toml" ] || continue; \
+		contract=$$(basename "$$dir"); \
+		artifact=$$(echo "$$contract" | tr '-' '_'); \
+		wasm="target/wasm32v1-none/release/$$artifact.wasm"; \
+		if [ ! -f "$$wasm" ]; then \
+			echo "❌ Error: $$wasm not found!"; exit 1; \
+		fi; \
+		size=$$(stat -c%s "$$wasm"); \
+		echo "WASM size: $$contract = $$size bytes / $$MAX bytes max"; \
+		if [ $$size -ge $$MAX ]; then \
+			echo "❌ CRITICAL: $$contract WASM exceeds 64KB limit ($$size bytes)"; exit 1; \
+		else \
+			echo "✅ SUCCESS: $$contract = $$size bytes — within limit"; \
+		fi; \
+	done
 
 # ── Docs site ────────────────────────────────────────────────────────────────
 # Mirrors the buildable part of docs-checker.yml: install frozen deps and run

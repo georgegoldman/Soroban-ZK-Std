@@ -90,10 +90,14 @@ jobs:
       - name: Lint MDX Files
         run: |
           echo "=== Checking MDX files in frontend/content/docs/ ==="
-          find frontend/content/docs -name "*.mdx" -o -name "*.md" | while read file; do
+          fail=0
+          while IFS= read -r file; do
             echo "Linting: $file"
-            remark "$file" --use remark-gfm --use remark-frontmatter --use remark-mdx --use remark-lint-heading-increment --use remark-lint-no-duplicate-headings --use remark-lint-maximum-line-length --frail || true
-          done
+            if ! remark "$file" --use remark-gfm --use remark-frontmatter --use remark-mdx --use remark-lint-heading-increment --use remark-lint-no-duplicate-headings --use remark-lint-maximum-line-length --frail; then
+              fail=1
+            fi
+          done < <(find frontend/content/docs \( -name "*.mdx" -o -name "*.md" \))
+          exit "$fail"
 
       - name: Validate MDX Frontmatter Standards
         run: |
@@ -479,19 +483,107 @@ jobs:
           Env
           Contract
           Instance
+          soroban-zk-std
+          soroban-zk-core
+          soroban-zk-macros
+          verifier-sample
+          shielded-asset-template
+          airdrop-claim
+          ethnum
+          serde
+          rustls
+          rustup
+          clippy
+          miri
+          codegen
+          contractclient
+          contracttype
+          arkworks
+          dalek
+          plonky
+          bulletprf
+          zeroize
+          Zeroization
+          deach
+          frob
+          invs
+          NBITS
+          PROPTEST
+          RAII
+          REDC
+          Uninit
+          Arweave
+          Filecoin
+          Zcash
+          Diffie
+          Gamal
+          Hadamard
+          Cyclotomic
+          cyclotomic
+          Shamir
+          shamir
+          Pippenger
+          Tonelli
+          Zaverucha
+          Storer
+          Neslabs
+          IPFS
+          Polkadot
+          Linearization
+          linearization
+          Optimisation
+          Optimised
+          optimisation
+          optimise
+          behaviour
+          behavioural
+          Initialise
+          minimised
+          Muls
+          muls
+          squarings
+          preimage
+          bilinearity
+          invertibility
+          exponentiated
+          exponentiates
+          pseudorandomness
+          proptests
+          recomputable
+          rollups
+          stablecoins
+          stroops
+          substack
+          trustlessly
+          unvalidated
+          bigl
+          bigr
+          Bigl
+          Bigr
+          mathbb
+          mathbf
+          mathcal
+          mathsf
+          ldots
+          texttt
+          widehat
+          cmov
+          csel
+          downto
+          nocapture
           EOF
 
       - name: Run Spell Check
         run: |
           echo "=== Checking spelling in documentation ==="
-          cspell --words-file project-words.txt \
+          cspell \
             "frontend/content/docs/**/*.mdx" \
             "frontend/content/docs/**/*.md" \
             "README.md" \
             "BENCHMARK.md" \
             "GAS.md" \
             "WASM_SIZES.md" \
-            --no-progress || true
+            --no-progress
 
   # ─────────────────────────────────────────────
   # 6. Documentation Coverage for Code Changes

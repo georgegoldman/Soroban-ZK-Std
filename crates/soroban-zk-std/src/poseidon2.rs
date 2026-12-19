@@ -158,7 +158,7 @@ fn reduce_full(x: &[u8; 32], m: &[u8; 32]) -> [u8; 32] {
 /// instead it fully reduces both operands and the final sum using masked byte
 /// selection over raw arrays (Issue #372). Accepting unreduced (even
 /// near-`2^256`) operands keeps the routine panic-free on hostile inputs.
-fn field_add(a: &U256, b: &U256, modulus: &U256) -> U256 {
+pub(crate) fn field_add(a: &U256, b: &U256, modulus: &U256) -> U256 {
     let env = a.env();
     let a_arr = u256_to_be_array(a);
     let b_arr = u256_to_be_array(b);
@@ -640,6 +640,14 @@ pub(crate) fn round_constants(env: &Env) -> Vec<Vec<U256>> {
     ));
 
     rc
+}
+
+/// Capacity-domain separator as a host `U256`.
+pub(crate) fn domain_capacity(env: &Env) -> U256 {
+    let mut bytes = [0u8; 32];
+    bytes[..16].copy_from_slice(&DOMAIN_CAPACITY_HI.to_be_bytes());
+    bytes[16..].copy_from_slice(&DOMAIN_CAPACITY_LO.to_be_bytes());
+    U256::from_be_bytes(env, &Bytes::from_array(env, &bytes))
 }
 
 // ── Sponge ────────────────────────────────────────────────────────────────────
