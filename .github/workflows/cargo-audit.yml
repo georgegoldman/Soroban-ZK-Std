@@ -1,0 +1,211 @@
+name: Cargo Audit
+
+# Issue #967: catch RustSec advisories early.
+# - Weekly schedule (Mondays 06:00 UTC)
+# - PR trigger when Cargo.lock changes
+# - Fails on vulnerabilities, warns on unmaintained crates
+# - Opens/updates a tracking issue when the scheduled run fails
+
+on:
+  schedule:
+    - cron: "0 6 * * 1"
+  pull_request:
+    branches: [main, master, develop]
+    paths:
+      - "Cargo.lock"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cargo-audit-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # Pinned cargo-audit release; bump deliberately.
+  CARGO_AUDIT_VERSION: "0.21.2"
+
+jobs:
+  security-gate:
+    name: Pre-Build Malware Gate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout PR tree
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      # Scanner comes from the BASE branch so a PR cannot weaken it.
+      - name: Checkout trusted scanner from base branch
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.base.ref || github.sha }}
+          path: .trusted
+          sparse-checkout: scripts
+          persist-credentials: false
+
+      - name: Scan for PolinRider & hidden payloads before any build step
+        run: python3 .trusted/scripts/check-malware.py --root "$GITHUB_WORKSPACE"
+
+  audit:
+    name: cargo audit
+    runs-on: ubuntu-latest
+    needs: [security-gate]
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Stable Rust Toolchain
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+
+      - name: Cache Cargo Registry
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.cargo/bin
+          key: ${{ runner.os }}-cargo-audit-${{ env.CARGO_AUDIT_VERSION }}
+
+      - name: Install cargo-audit (pinned, locked)
+        run: |
+          set -euo pipefail
+          if ! command -v cargo-audit >/dev/null 2>&1; then
+            cargo install --locked cargo-audit --version "${CARGO_AUDIT_VERSION}"
+          fi
+          cargo audit --version
+
+      # Vulnerabilities fail the job. Unmaintained/yanked warnings are reported
+      # but do not fail (the issue asks to *warn* on unmaintained crates).
+      # `--deny warnings` would turn unmaintained into failures, so we instead
+      # parse the JSON report and fail only on actual vulnerabilities.
+      - name: Run cargo audit (fail on vulnerabilities, warn on unmaintained)
+        id: audit
+        shell: bash
+        run: |
+          set -uo pipefail
+
+          # JSON report for precise gating + a human-readable report for logs.
+          cargo audit --json > audit.json 2> audit.stderr || true
+          cargo audit > audit.txt 2>&1 || true
+
+          echo "===== cargo audit output ====="
+          cat audit.txt
+          echo "=============================="
+
+          if [ -s audit.stderr ]; then
+            echo "----- cargo audit stderr -----"
+            cat audit.stderr
+          fi
+
+          # Count vulnerabilities vs warnings using node (always present on runners).
+          read -r VULN WARN <<<"$(node -e '
+            const fs = require("fs");
+            let vuln = 0, warn = 0;
+            try {
+              const j = JSON.parse(fs.readFileSync("audit.json", "utf8"));
+              vuln = (j.vulnerabilities && j.vulnerabilities.count) || 0;
+              warn = (j.warnings && Object.values(j.warnings).reduce((a, b) => a + (b && b.length || 0), 0)) || 0;
+            } catch (e) { console.error("audit.json parse failed:", e.message); }
+            console.log(vuln + " " + warn);
+          ')"
+
+          echo "vulnerabilities=${VULN} warnings=${WARN}"
+          echo "vuln=${VULN}" >> "$GITHUB_OUTPUT"
+          echo "warn=${WARN}" >> "$GITHUB_OUTPUT"
+
+          {
+            echo "### cargo audit"
+            echo
+            echo "- Vulnerabilities: **${VULN}**"
+            echo "- Warnings (unmaintained/yanked): **${WARN}**"
+            echo
+            echo '```'
+            cat audit.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "${WARN}" -gt 0 ]; then
+            echo "::warning title=cargo audit::${WARN} unmaintained/yanked advisory warning(s) found. See job summary."
+          fi
+
+          if [ "${VULN}" -gt 0 ]; then
+            echo "::error title=cargo audit::${VULN} vulnerability advisory(ies) found. See job summary."
+            exit 1
+          fi
+
+          echo "No vulnerabilities found."
+
+      - name: Upload audit report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: cargo-audit-report
+          path: |
+            audit.json
+            audit.txt
+          if-no-files-found: ignore
+
+  open-issue-on-schedule-failure:
+    name: Open/update issue on scheduled failure
+    runs-on: ubuntu-latest
+    needs: [audit]
+    # Only when the weekly schedule ran and the audit job failed.
+    if: ${{ always() && github.event_name == 'schedule' && needs.audit.result == 'failure' }}
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Download audit report
+        uses: actions/download-artifact@fa0a91b85d4f404e444e00e005971372dc801d16 # v4
+        with:
+          name: cargo-audit-report
+          path: audit-report
+
+      - name: Open or update tracking issue
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          TITLE="cargo audit: RustSec vulnerability detected (scheduled run)"
+          BODY="$(node -e '
+            const fs = require("fs");
+            const url = process.env.RUN_URL;
+            let report = "";
+            try { report = fs.readFileSync("audit-report/audit.txt", "utf8"); } catch (e) {}
+            const body = [
+              "The weekly `cargo audit` workflow detected one or more RustSec vulnerabilities.",
+              "",
+              "- Run: " + url,
+              "- Trigger: scheduled (weekly)",
+              "",
+              "### Audit output",
+              "",
+              "```",
+              report.trim() || "(report unavailable)",
+              "```",
+              "",
+              "This issue is updated automatically on subsequent scheduled failures."
+            ].join("\n");
+            console.log(body);
+          ')"
+
+          # Find an existing open issue with the same title.
+          EXISTING="$(gh issue list --repo "$REPO" --state open --search "in:title \"$TITLE\"" --json number --jq '.[0].number // empty')"
+
+          if [ -n "$EXISTING" ]; then
+            echo "Updating existing issue #$EXISTING"
+            gh issue comment "$EXISTING" --repo "$REPO" --body "$BODY"
+          else
+            echo "Creating new issue"
+            gh issue create --repo "$REPO" --title "$TITLE" --body "$BODY"
+          fi
