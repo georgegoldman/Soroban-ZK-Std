@@ -336,6 +336,55 @@ fn vk_ttl_reextends_only_at_or_below_threshold() {
 }
 
 #[test]
+fn vk_load_extends_meta_and_chunk_ttl_past_threshold() {
+    let env = env();
+    let id = env.register(ZkContract, ());
+    env.ledger().set_sequence_number(1);
+
+    let vk = chunked_vk();
+    store_vk(&env, &id, &vk);
+
+    env.as_contract(&id, || {
+        let store = env.storage().persistent();
+        let meta_key = VkStorageKey::VkMeta;
+        let meta: VkMeta = store.get(&meta_key).unwrap();
+        assert!(
+            meta.chunk_count > 1,
+            "fixture must span multiple chunks, got {}",
+            meta.chunk_count
+        );
+        assert_eq!(store.get_ttl(&meta_key), VK_TTL_AMOUNT);
+        for i in 0..meta.chunk_count {
+            assert_eq!(store.get_ttl(&VkStorageKey::VkChunk(i)), VK_TTL_AMOUNT);
+        }
+
+        // Advance past the re-extension threshold so remaining TTL is below VK_TTL_THRESHOLD.
+        let live_until = env.ledger().sequence() + store.get_ttl(&meta_key);
+        env.ledger()
+            .set_sequence_number(live_until - VK_TTL_THRESHOLD + 1);
+        assert_eq!(store.get_ttl(&meta_key), VK_TTL_THRESHOLD - 1);
+
+        // Loading the key must bump both VkMeta and every VkChunk(i) back to VK_TTL_AMOUNT.
+        let loaded = vk::load_vk(&env).expect("load_vk must succeed");
+        assert_eq!(loaded, vk);
+        assert_eq!(store.get_ttl(&meta_key), VK_TTL_AMOUNT);
+        for i in 0..meta.chunk_count {
+            assert_eq!(
+                store.get_ttl(&VkStorageKey::VkChunk(i)),
+                VK_TTL_AMOUNT,
+                "chunk {i} must be extended to VK_TTL_AMOUNT on load_vk"
+            );
+        }
+
+        // Advance further and confirm the key remains readable.
+        env.ledger()
+            .set_sequence_number(env.ledger().sequence() + VK_TTL_THRESHOLD + 1);
+        let reloaded = vk::load_vk(&env).expect("load_vk must remain readable after TTL extension");
+        assert_eq!(reloaded, vk);
+    });
+}
+
+#[test]
 fn vk_survives_ttl_lapse_through_archival_restoration() {
     let env = env();
     let id = env.register(ZkContract, ());
