@@ -380,7 +380,7 @@ mod tests {
         assert_eq!(env.events().all().events().len(), 5);
     }
 
-    // ── ProofType::as_symbol ─────────────────────────────────────────────────
+    // ── ProofType::as_tag & ProofType::as_symbol ─────────────────────────────
 
     #[test]
     fn proof_type_symbols_are_distinct() {
@@ -401,6 +401,66 @@ mod tests {
                     "symbol collision between variants {i} and {j}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn proof_type_tags_are_distinct() {
+        let tags = [
+            ProofType::Groth16.as_tag(),
+            ProofType::Halo2.as_tag(),
+            ProofType::Stark.as_tag(),
+            ProofType::Plonk.as_tag(),
+            ProofType::Bulletproofs.as_tag(),
+        ];
+        for i in 0..tags.len() {
+            for j in (i + 1)..tags.len() {
+                assert_ne!(
+                    tags[i], tags[j],
+                    "tag collision between variants {i} and {j}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn proof_type_tags_and_symbols_golden() {
+        let env = Env::default();
+        let golden = [
+            (ProofType::Groth16, "groth16"),
+            (ProofType::Halo2, "halo2"),
+            (ProofType::Stark, "stark"),
+            (ProofType::Plonk, "plonk"),
+            (ProofType::Bulletproofs, "bulletprf"),
+        ];
+        for (pt, expected) in golden {
+            assert_eq!(pt.as_tag(), expected, "tag drifted for {:?}", pt);
+            assert_eq!(
+                pt.as_symbol(),
+                Symbol::new(&env, expected),
+                "symbol drifted for {:?}",
+                pt
+            );
+        }
+    }
+
+    #[test]
+    fn proof_type_tag_and_symbol_agree() {
+        let env = Env::default();
+        let types = [
+            ProofType::Groth16,
+            ProofType::Halo2,
+            ProofType::Stark,
+            ProofType::Plonk,
+            ProofType::Bulletproofs,
+        ];
+        for pt in types {
+            assert_eq!(
+                pt.as_symbol(),
+                Symbol::new(&env, pt.as_tag()),
+                "as_tag() and as_symbol() disagree for {:?}",
+                pt
+            );
         }
     }
 }
