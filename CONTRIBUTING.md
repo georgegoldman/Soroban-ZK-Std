@@ -37,6 +37,23 @@ make guard        # checks your title/files/diff/formatting against our PR rules
 > Different compiler versions produce different Clippy lints. "It passes on my machine"
 > with another Rust version is the most common reason a PR fails CI.
 
+### Editor configuration
+
+**Rust formatting** is enforced by `cargo fmt` on stable 1.100.0. The expected settings are
+`max_width = 100`, `tab_spaces = 4`, `trailing_comma = "Vertical"`, `imports_granularity = "Crate"`,
+and `group_imports = "StdExternalCrate"`. CI runs `cargo fmt --all -- --check` on every PR; run
+`make fmt` locally before pushing.
+
+**Frontend formatting** (`frontend/`) is handled by Prettier. `frontend/.prettierrc` pins
+2-space indent, `es5` trailing commas, `printWidth 100`, and LF line endings. Install Prettier
+with `pnpm add -D prettier` inside `frontend/` to auto-format on save.
+
+**EditorConfig** (indent style/size, charset, line endings for every file type) and a root-level
+`rustfmt.toml` are pending a maintainer commit to the repository root — those files cannot be
+added by contributors due to the root-file guard. Until they land, configure your editor manually:
+4-space indent for `.rs` and `.toml`, 2-space for `.ts`/`.tsx`/`.json`/`.yml`, tabs for
+`Makefile`, and LF line endings everywhere.
+
 ## 2. The one command: `make ci-rust`
 
 This is exactly what CI runs on every PR:
