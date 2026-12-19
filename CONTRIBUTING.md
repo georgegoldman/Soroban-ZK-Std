@@ -123,6 +123,65 @@ We have been targeted by malicious pull requests ("PolinRider"-style droppers). 
 
 ---
 
+## Troubleshooting local builds
+
+Run these commands from the repository root unless noted otherwise.
+
+### Missing `wasm32v1-none` target
+
+If Cargo reports that it cannot find the `core` crate for `wasm32v1-none`,
+install the target for the pinned toolchain and retry the build.
+
+```bash
+rustup target add --toolchain 1.100.0 wasm32v1-none
+rustup target list --installed --toolchain 1.100.0
+make build-wasm-verifier
+```
+
+### Rust toolchain mismatch
+
+If formatting or Clippy differs from CI, check the active compiler against
+`rust-toolchain.toml`. Install the pinned toolchain and its components.
+
+```bash
+rustup show active-toolchain
+rustc --version
+rustup toolchain install 1.100.0 --profile minimal --component clippy --component rustfmt --target wasm32v1-none
+cargo +1.100.0 --version
+make ci-rust
+```
+
+### Missing `cargo-deny` or `twiggy`
+
+If Cargo reports `no such command: deny` or the shell cannot find `twiggy`,
+install the missing Cargo tool. Restart the terminal if the Cargo binary
+directory is not on your PATH.
+
+```bash
+cargo install --locked cargo-deny
+cargo install --locked twiggy
+cargo deny --version
+twiggy --version
+```
+
+### Frontend pnpm version mismatch
+
+If pnpm reports an incompatible lockfile, use pnpm 9, as in CI. With Corepack
+available, activate the matching version and install from the existing lockfile.
+
+```bash
+corepack enable
+corepack prepare pnpm@9.15.9 --activate
+pnpm --version
+pnpm --dir frontend install --frozen-lockfile
+pnpm --dir frontend test
+pnpm --dir frontend build
+```
+
+If Corepack is unavailable, install pnpm 9 with
+`npm install --global pnpm@9.15.9` and repeat the version check and frontend
+commands. Keep the lockfile unchanged when troubleshooting.
+
 ## Documentation Policy
 
 ### General Documentation
