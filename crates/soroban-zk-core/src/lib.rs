@@ -1169,7 +1169,7 @@ fn limbs5_sub_assign(a: &mut Limbs5, b: &Limbs5) {
 /// modulus, and `n0inv = -N⁻¹ mod 2⁶⁴`. The result is also in Montgomery form
 /// and is guaranteed `< N`. The control flow depends only on the fixed limb
 /// count (`4`), never on the data, so the routine is constant-time.
-#[inline(always)]
+#[inline(never)]
 fn montgomery_mul(a: Limbs, b: Limbs, n: Limbs, n0inv: u64) -> Limbs {
     let mut t = [0u64; 9];
     for i in 0..4 {
@@ -1395,16 +1395,30 @@ impl Bn254 {
     /// through timing (Issue #372). Both the overflow and non-overflow
     /// reduction paths are now always computed, and the result is selected
     /// via a branchless mask.
+    /// Reduces `x` modulo a BN254 field modulus (`x < 2^256 < 6 * modulus`)
+    /// using a fixed number of branchless conditional subtractions. This avoids
+    /// linking the generic 256-bit division routine into WASM contracts.
     #[inline(always)]
+    fn reduce_field(x: u256, modulus: u256) -> u256 {
+        let mut x = x;
+        for _ in 0..6 {
+            let (reduced, underflow) = x.overflowing_sub(modulus);
+            let mask = u256::from(0u8).wrapping_sub(u256::from(underflow as u8));
+            x = (x & mask) | (reduced & !mask);
+        }
+        x
+    }
+
+    #[inline(never)]
     fn mul_mod(a: u256, b: u256, modulus: u256) -> u256 {
-        let a = a % modulus;
-        let b = b % modulus;
+        // `mul_mod` is only called with the two BN254 field moduli (see
+        // `mul`, `mul_fq`, `pow_mod`); reduce without generic division.
+        let a = Self::reduce_field(a, modulus);
+        let b = Self::reduce_field(b, modulus);
         if modulus == Self::FR_MODULUS {
             FR_MONT.mul_mod(a, b)
-        } else if modulus == Self::FQ_MODULUS {
-            FQ_MONT.mul_mod(a, b)
         } else {
-            Self::mul_mod_naive(a, b, modulus)
+            FQ_MONT.mul_mod(a, b)
         }
     }
 
@@ -1453,7 +1467,7 @@ impl Bn254 {
         result
     }
 
-    #[inline(always)]
+    #[inline(never)]
     fn pow_mod(mut base: u256, mut exp: u256, modulus: u256) -> u256 {
         let mut res = u256::from(1u8);
         while exp > 0 {
@@ -1675,7 +1689,7 @@ impl Bn254 {
     ///
     /// Karatsuba optimization: reduces 4 multiplications to 3
     /// Cost: 3 Fq multiplications, 5 Fq additions/subtractions
-    #[inline(always)]
+    #[inline(never)]
     pub fn fq2_mul(a: (u256, u256), b: (u256, u256)) -> (u256, u256) {
         let (a0, a1) = a;
         let (b0, b1) = b;
@@ -1698,7 +1712,7 @@ impl Bn254 {
     ///
     /// More efficient than general Fq2mul when both operands are the same.
     /// Cost: 2 Fq multiplications, 3 Fq additions/subtractions
-    #[inline(always)]
+    #[inline(never)]
     pub fn fq2_sq(a: (u256, u256)) -> (u256, u256) {
         let (a0, a1) = a;
 

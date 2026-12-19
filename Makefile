@@ -71,14 +71,14 @@ build-wasm:
 		[ -f "$$dir/Cargo.toml" ] || continue; \
 		contract=$$(basename "$$dir"); \
 		echo "  Building $$contract..."; \
-		cargo build --target wasm32v1-none --release -p "$$contract"; \
+		SOROBAN_SDK_BUILD_SYSTEM_SUPPORTS_SPEC_SHAKING_V2=1 cargo build --target wasm32v1-none --release -p "$$contract"; \
 	done
 
 
 # CI builds the verifier-sample contract specifically.
 build-wasm-verifier:
 	@echo "Building verifier-sample contract WASM..."
-	cargo build --target wasm32v1-none --release -p verifier-sample
+	SOROBAN_SDK_BUILD_SYSTEM_SUPPORTS_SPEC_SHAKING_V2=1 cargo build --target wasm32v1-none --release -p verifier-sample
 
 # Report sizes of all contract WASM artifacts in the release directory.
 # The core math module target is < 12 KB per issue #4.

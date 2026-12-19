@@ -8,6 +8,10 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  # soroban-sdk 29 refuses to build contract WASM unless the build system
+  # declares that it handles spec shaking. The workflow builds contracts with
+  # plain `cargo build`, so declare support here (as stellar-cli does).
+  SOROBAN_SDK_BUILD_SYSTEM_SUPPORTS_SPEC_SHAKING_V2: "1"
 
 permissions:
   contents: read
@@ -214,16 +218,22 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          set -euo pipefail
-          git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          set -uo pipefail
           rm -rf /tmp/base-workspace
-          git worktree add --detach /tmp/base-workspace "$BASE_SHA"
           : > /tmp/wasm-base-sizes.txt
+          if ! git fetch --no-tags --depth=1 origin "$BASE_SHA" || \
+             ! git worktree add --detach /tmp/base-workspace "$BASE_SHA"; then
+            echo "::warning title=Base WASM sizes::Could not check out base $BASE_SHA; skipping size diff."
+            exit 0
+          fi
           for dir in /tmp/base-workspace/contracts/*/; do
             [ -f "$dir/Cargo.toml" ] || continue
             contract="$(basename "$dir")"
             echo "Building base $contract..."
-            (cd /tmp/base-workspace && cargo build --release --target wasm32v1-none -p "$contract")
+            if ! (cd /tmp/base-workspace && cargo build --release --target wasm32v1-none -p "$contract"); then
+              echo "::warning title=Base WASM sizes::Base build failed for $contract; skipping its size diff."
+              continue
+            fi
             artifact="${contract//-/_}.wasm"
             wasm="/tmp/base-workspace/target/wasm32v1-none/release/$artifact"
             if [ -f "$wasm" ]; then

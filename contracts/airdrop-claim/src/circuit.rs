@@ -23,7 +23,7 @@
 //! `H(left, right)`.
 
 use ark_bn254::Fr;
-use ark_ff::{AdditiveGroup, Field};
+use ark_ff::{AdditiveGroup, Field, PrimeField};
 use ark_relations::gr1cs::{
     ConstraintSynthesizer, ConstraintSystemRef, LinearCombination, SynthesisError, Variable,
 };
@@ -66,6 +66,14 @@ fn internal(s: &mut [Fr; 3], diag: &[Fr; 3]) {
     }
 }
 
+/// Capacity-domain separator `"soroban-" || "zk-p2-v1"` reduced mod r.
+fn domain_capacity() -> Fr {
+    let mut domain_bytes = [0u8; 32];
+    domain_bytes[..16].copy_from_slice(&0x736f726f62616e2d_u128.to_be_bytes());
+    domain_bytes[16..].copy_from_slice(&0x7a6b2d70322d7631_u128.to_be_bytes());
+    Fr::from_be_bytes_mod_order(&domain_bytes)
+}
+
 impl Poseidon2Params {
     pub fn permute(&self, s: &mut [Fr; 3]) {
         external(s);
@@ -83,7 +91,8 @@ impl Poseidon2Params {
     }
 
     /// Capacity-zero, rate-2 sponge hash (absorb all, permute on every full
-    /// block, then one final permutation and output `state[0]`).
+    /// block, then apply the library's 10* padding marker and capacity-domain
+    /// framing, one final permutation, and output `state[0]`).
     pub fn hash(&self, inputs: &[Fr]) -> Fr {
         let mut s = [Fr::ZERO; 3];
         let mut idx = 0;
@@ -95,6 +104,10 @@ impl Poseidon2Params {
                 idx = 0;
             }
         }
+        // 10* padding: `1` marker at the next free rate slot.
+        s[idx] += Fr::from(1u64);
+        // Capacity-domain separation.
+        s[2] += domain_capacity();
         self.permute(&mut s);
         s[0]
     }
@@ -222,6 +235,10 @@ fn hash_gadget(
             idx = 0;
         }
     }
+    // 10* padding: `1` marker at the next free rate slot.
+    s[idx] = s[idx].add(&Wire::constant(Fr::from(1u64)));
+    // Capacity-domain separation.
+    s[2] = s[2].add(&Wire::constant(domain_capacity()));
     permute_gadget(cs, p, &mut s)?;
     Ok(s[0].clone())
 }
