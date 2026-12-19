@@ -8,7 +8,10 @@
  * - Groth16 proof: `A (G1) ‖ B (G2) ‖ C (G1)` = 256 B, decoded by `Groth16Proof::from_bytes`.
  * - Verifying key: `α (G1) ‖ β (G2) ‖ γ (G2) ‖ δ (G2) ‖ len(IC) as u32 BE ‖ IC[i] (G1)…`
  *   = 452 + 64·len(IC) B, decoded by `vk::vk_from_bytes`.
- * - Public signals: `Vec<U256>`, each `< r`, as taken by `ZkContract::verify_proof`.
+ * - Public signals: `Vec<U256>`, each `< r`, as taken by `ZkContract::verify_proof`;
+ *   also packable to the flat 32-byte-per-element layout Rust
+ *   `nullifier::inputs_to_bytes` produces, losslessly round-tripping through
+ *   `unpackPublicSignals`.
  *
  * SnarkJS stores Fq² elements as `[c0, c1]`; this module swaps them into the
  * `c1 ‖ c0` order the contract expects.
@@ -41,6 +44,8 @@ export const G2_POINT_SIZE = 128;
 export const GROTH16_PROOF_SIZE = 256;
 /** Size of the fixed part of a packed verifying key (α, β, γ, δ and the IC length). */
 export const VERIFYING_KEY_HEADER_SIZE = 452;
+/** Size of one packed public input: a `U256` as 32 big-endian bytes. */
+export const PUBLIC_INPUT_SIZE = 32;
 
 /** A SnarkJS G1 point: `[x, y]` or projective `[x, y, z]` with `z == 1`. */
 export type SnarkjsG1 = readonly FieldElementLike[];
@@ -243,6 +248,29 @@ export interface PackPublicSignalsOptions {
 }
 
 /**
+ * Validates and parses public signals once for every packing function in this
+ * module, so the `Vec<U256>` and the flat byte layout always agree.
+ */
+function parseSignals(
+  signals: readonly FieldElementLike[],
+  options: PackPublicSignalsOptions,
+): bigint[] {
+  if (!Array.isArray(signals)) {
+    throw new ZkSdkError("INVALID_ARGUMENT", "public signals: expected an array");
+  }
+  const { expectedCount } = options;
+  if (expectedCount !== undefined && signals.length !== expectedCount) {
+    throw new ZkSdkError(
+      "INVALID_ARGUMENT",
+      `public signals: expected ${expectedCount}, got ${signals.length}`,
+    );
+  }
+  return signals.map((signal, i) =>
+    parseFieldElement(signal, BN254_FR_MODULUS, `public signal [${i}]`),
+  );
+}
+
+/**
  * Converts SnarkJS public signals (`public.json`: decimal strings) into the
  * `U256` `ScVal`s of `ZkContract::verify_proof`'s `public_inputs: Vec<U256>`.
  * Wrap the result in `xdr.ScVal.scvVec(...)`, or use {@link packPublicSignalsVec}.
@@ -255,21 +283,73 @@ export function packPublicSignals(
   signals: readonly FieldElementLike[],
   options: PackPublicSignalsOptions = {},
 ): xdr.ScVal[] {
-  if (!Array.isArray(signals)) {
-    throw new ZkSdkError("INVALID_ARGUMENT", "public signals: expected an array");
+  return parseSignals(signals, options).map((value) => nativeToScVal(value, { type: "u256" }));
+}
+
+/**
+ * Packs public signals into the flat wire layout Rust `nullifier::inputs_to_bytes`
+ * produces: every `U256` as exactly 32 big-endian bytes, concatenated in order
+ * with no length prefix or separator. This is the buffer hashed into the
+ * anti-replay nullifier, and the layout contracts that take public inputs as
+ * `Bytes` (for example the shielded-asset template) parse. Values below 2^248
+ * are still padded to the full 32 bytes, so a round trip through
+ * {@link unpackPublicSignals} is lossless.
+ *
+ * @throws ZkSdkError `INVALID_FIELD_ELEMENT` if a signal is not an integer in
+ *   `[0, r)`, or `INVALID_ARGUMENT` if `expectedCount` does not match.
+ */
+export function packPublicSignalsBytes(
+  signals: readonly FieldElementLike[],
+  options: PackPublicSignalsOptions = {},
+): Uint8Array {
+  const parsed = parseSignals(signals, options);
+  const out = new Uint8Array(parsed.length * PUBLIC_INPUT_SIZE);
+  parsed.forEach((value, i) => writeU256BE(out, i * PUBLIC_INPUT_SIZE, value));
+  return out;
+}
+
+/** Reads the big-endian `U256` at `bytes[offset..offset+32]`. */
+function readU256BE(bytes: Uint8Array, offset: number): bigint {
+  let value = 0n;
+  for (let i = 0; i < PUBLIC_INPUT_SIZE; i++) {
+    value = (value << 8n) | BigInt(bytes[offset + i]);
   }
-  const { expectedCount } = options;
-  if (expectedCount !== undefined && signals.length !== expectedCount) {
+  return value;
+}
+
+/**
+ * Unpacks the flat {@link packPublicSignalsBytes} layout (Rust
+ * `nullifier::inputs_to_bytes`) back into public inputs as `bigint`s below `r`,
+ * the same elements {@link packPublicSignals} accepts, so
+ * signals → bytes → signals and bytes → signals → bytes are both lossless.
+ *
+ * @throws ZkSdkError `INVALID_ARGUMENT` if `bytes` is not a `Uint8Array` or its
+ *   length is not a multiple of 32, or `INVALID_FIELD_ELEMENT` if a decoded
+ *   word is not below `r` (the contract would return `InvalidFieldElement`).
+ */
+export function unpackPublicSignals(bytes: Uint8Array): bigint[] {
+  if (!(bytes instanceof Uint8Array)) {
+    throw new ZkSdkError("INVALID_ARGUMENT", "public inputs bytes: expected a Uint8Array");
+  }
+  if (bytes.length % PUBLIC_INPUT_SIZE !== 0) {
     throw new ZkSdkError(
       "INVALID_ARGUMENT",
-      `public signals: expected ${expectedCount}, got ${signals.length}`,
+      `public inputs bytes: length ${bytes.length} is not a multiple of ${PUBLIC_INPUT_SIZE}`,
     );
   }
-  return signals.map((signal, i) =>
-    nativeToScVal(parseFieldElement(signal, BN254_FR_MODULUS, `public signal [${i}]`), {
-      type: "u256",
-    }),
-  );
+  const inputs: bigint[] = [];
+  for (let offset = 0; offset < bytes.length; offset += PUBLIC_INPUT_SIZE) {
+    const index = offset / PUBLIC_INPUT_SIZE;
+    const value = readU256BE(bytes, offset);
+    if (value >= BN254_FR_MODULUS) {
+      throw new ZkSdkError(
+        "INVALID_FIELD_ELEMENT",
+        `public input [${index}]: ${value} is not below the field modulus ${BN254_FR_MODULUS}`,
+      );
+    }
+    inputs.push(value);
+  }
+  return inputs;
 }
 
 /** {@link packPublicSignals}, wrapped as the single `Vec<U256>` contract argument. */
