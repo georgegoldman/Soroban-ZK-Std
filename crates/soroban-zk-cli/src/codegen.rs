@@ -12,20 +12,50 @@ use core::fmt::Write as _;
 use crate::bn254::{G1, G2};
 use crate::formats::{VerifyingKey, VkFormat};
 
+/// Rust keywords and reserved words `--name` must not collide with: the name
+/// becomes a constant identifier in the generated code, so a keyword such as
+/// `fn` or `Self` would make the output fail to compile.
+const RESERVED: &[&str] = &[
+    "Self", "abstract", "as", "async", "await", "become", "box", "break", "const", "continue",
+    "crate", "do", "dyn", "else", "enum", "extern", "false", "final", "fn", "for", "gen", "if",
+    "impl", "in", "let", "loop", "macro", "match", "mod", "move", "mut", "override", "priv",
+    "pub", "ref", "return", "self", "static", "struct", "super", "trait", "true", "try", "type",
+    "typeof", "union", "unsized", "unsafe", "use", "virtual", "where", "while", "yield",
+];
+
 /// Checks that `name` is a valid upper-case Rust constant identifier.
+///
+/// Empty names, Rust keywords, leading digits and characters outside ASCII
+/// `A-Z`, `0-9` and `_` are rejected with a message naming the offending
+/// input, because the name is spliced into `pub const {name}` in the
+/// generated code.
 pub fn validate_const_name(name: &str) -> Result<(), String> {
-    let mut chars = name.chars();
-    let ok = matches!(chars.next(), Some(c) if c.is_ascii_uppercase() || c == '_')
-        && name
-            .chars()
-            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
-    if ok {
-        Ok(())
-    } else {
-        Err(format!(
-            "--name `{name}` must be an UPPER_SNAKE_CASE Rust identifier"
-        ))
+    const EMPTY: &str = "--name `` must not be empty; use an UPPER_SNAKE_CASE Rust identifier such as VERIFYING_KEY";
+    let Some(first) = name.chars().next() else {
+        return Err(EMPTY.to_string());
+    };
+    if RESERVED.contains(&name) {
+        return Err(format!(
+            "--name `{name}` is a reserved Rust keyword and cannot be used as a constant name; \
+             pick another UPPER_SNAKE_CASE identifier"
+        ));
     }
+    if let Some(bad) = name
+        .chars()
+        .find(|c| !(c.is_ascii_uppercase() || c.is_ascii_digit() || *c == '_'))
+    {
+        return Err(format!(
+            "--name `{name}` must be an UPPER_SNAKE_CASE Rust identifier; `{bad}` is not an \
+             ASCII uppercase letter, digit or underscore"
+        ));
+    }
+    if !first.is_ascii_uppercase() && first != '_' {
+        return Err(format!(
+            "--name `{name}` must be an UPPER_SNAKE_CASE Rust identifier; it must start with an \
+             ASCII uppercase letter or underscore, not `{first}`"
+        ));
+    }
+    Ok(())
 }
 
 fn u256_lit(be: &[u8; 32], indent: &str) -> String {
@@ -117,4 +147,76 @@ pub fn render_vk(vk: &VerifyingKey, format: VkFormat, name: &str) -> String {
     let _ = writeln!(s, "{ind}ic: &{name}_IC,");
     s.push_str("    };\n");
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_const_name;
+
+    /// The rejection message for `name`, or the empty string when it is
+    /// (wrongly) accepted; assertions then fail on the empty message.
+    fn rejection(name: &str) -> String {
+        let Err(message) = validate_const_name(name) else {
+            return String::new();
+        };
+        message
+    }
+
+    #[test]
+    fn accepts_upper_snake_case_names() {
+        for name in [
+            "VERIFYING_KEY",
+            "VK",
+            "A",
+            "X1",
+            "A_B_C_2",
+            "_PRIVATE_IC",
+            "SHIELDED_VK",
+        ] {
+            assert!(validate_const_name(name).is_ok(), "rejected `{name}`");
+        }
+    }
+
+    #[test]
+    fn rejects_reserved_rust_keywords() {
+        for name in ["fn", "Self"] {
+            let message = rejection(name);
+            assert!(!message.is_empty(), "accepted `{name}`");
+            assert!(message.contains("reserved Rust keyword"), "{message}");
+            assert!(message.contains(name), "{message}");
+        }
+    }
+
+    #[test]
+    fn rejects_empty_name_with_hint() {
+        let message = rejection("");
+        assert!(!message.is_empty());
+        assert!(message.contains("must not be empty"), "{message}");
+        assert!(message.contains("VERIFYING_KEY"), "{message}");
+    }
+
+    #[test]
+    fn rejects_leading_digit() {
+        let message = rejection("1ABC");
+        assert!(!message.is_empty());
+        assert!(message.contains("1ABC"), "{message}");
+        assert!(message.contains("must start with"), "{message}");
+    }
+
+    #[test]
+    fn rejects_non_ascii_characters() {
+        let message = rejection("VÉ");
+        assert!(!message.is_empty());
+        assert!(message.contains("VÉ"), "{message}");
+        assert!(message.contains("É"), "{message}");
+        assert!(message.contains("ASCII"), "{message}");
+    }
+
+    #[test]
+    fn rejects_lowercase_names_naming_the_offending_character() {
+        let message = rejection("my_vk");
+        assert!(!message.is_empty());
+        assert!(message.contains("`m`"), "{message}");
+        assert!(message.contains("UPPER_SNAKE_CASE"), "{message}");
+    }
 }
