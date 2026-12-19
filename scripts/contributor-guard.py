@@ -233,6 +233,74 @@ def run(base):
 # Self-test
 # --------------------------------------------------------------------------
 
+def stale_base_merge_case(expect):
+    """Regression for #732: the guard must only judge the PR's own files.
+
+    Builds a throwaway repo shaped like CI's `pull_request` checkout: the PR branches
+    off `main` at a commit that later goes stale, `main` then gains maintainer-only
+    and new root files, and HEAD is the merge commit of the PR into current `main`
+    (what refs/pull/N/merge is). Diffing from the stale `pull_request.base.sha`
+    blames main's files on the PR; diffing from the merge commit's first parent
+    (`HEAD^1`, the true merge base the workflow now passes) sees only the PR's file.
+    """
+    import tempfile
+
+    def g(*args):
+        subprocess.run(["git", "-c", "user.name=guard-self-test",
+                        "-c", "user.email=guard@self.test", "-c", "commit.gpgsign=false",
+                        *args], check=True, capture_output=True, text=True)
+
+    def write(path, text):
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        with open(path, "w") as fh:
+            fh.write(text)
+
+    pr_only = [("M", "crates/a/src/lib.rs")]
+    main_only = {"NEWROOT.md", "scripts/new-tool.py", ".github/workflows/new.yml"}
+    prev = os.getcwd()
+    with tempfile.TemporaryDirectory() as tmp:
+        try:
+            os.chdir(tmp)
+            g("init", "-q", "-b", "main")
+            write("README.md", "readme\n")
+            write("crates/a/src/lib.rs", "pub fn a() {}\n")
+            g("add", "README.md", "crates/a/src/lib.rs")
+            g("commit", "-q", "-m", "init")
+            stale = git("rev-parse", "HEAD").strip()     # pull_request.base.sha
+            g("checkout", "-q", "-b", "pr")
+            write("crates/a/src/lib.rs", "pub fn a() -> u8 { 1 }\n")
+            g("commit", "-q", "-am", "fix(a): pr change")
+            g("checkout", "-q", "main")                  # main moves on after branch point
+            for p in sorted(main_only):
+                write(p, "from main\n")
+            g("add", *sorted(main_only))
+            g("commit", "-q", "-m", "chore: maintainer work on main")
+            g("merge", "-q", "--no-ff", "-m", "Merge pr into main", "pr")  # CI merge commit
+            true_base = git("rev-parse", "HEAD^1").strip()
+
+            def guard_fails(base):
+                r = Report()
+                check_files(changed_files(base), "CONTRIBUTOR", r,
+                            exists_in_base=exists_in_base_factory(base))
+                return r.fails
+
+            stale_paths = {p for _, p in changed_files(stale)}
+            stale_fails = guard_fails(stale)
+            expect("merge-base: stale base.sha drags in main's files (the #732 bug)",
+                   main_only <= stale_paths)
+            expect("merge-base: stale base.sha blames PR for maintainer-only/root files",
+                   any("maintainer-only" in f for f in stale_fails)
+                   and any("repository root" in f for f in stale_fails))
+            expect("merge-base: HEAD^1 sees only the PR's own files",
+                   changed_files(true_base) == pr_only)
+            expect("merge-base: HEAD^1 raises no maintainer-only/root errors",
+                   not guard_fails(true_base))
+        except (OSError, subprocess.CalledProcessError) as exc:
+            expect(f"merge-base: temp git repo setup ({exc})", False)
+        finally:
+            os.chdir(prev)
+
+
 def self_test():
     ok = True
 
@@ -311,6 +379,7 @@ def self_test():
     r3 = Report()
     check_added_lines("+++ b/docs/x.mdx\n+a.unwrap()\n", r3)
     expect("lines: non-source ignored", not r3.warns)
+    stale_base_merge_case(expect)
     print("\nSelf-test " + ("passed." if ok else "FAILED."))
     return 0 if ok else 1
 

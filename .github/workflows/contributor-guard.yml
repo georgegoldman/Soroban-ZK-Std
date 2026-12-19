@@ -32,5 +32,24 @@ jobs:
           PR_AUTHOR_ASSOCIATION: ${{ github.event.pull_request.author_association }}
           # Used only to waive the issue-link rule for Dependabot's machine-written bodies.
           PR_AUTHOR_LOGIN: ${{ github.event.pull_request.user.login }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: python3 scripts/contributor-guard.py --base "$BASE_SHA"
+          # Fallback only: `pull_request.base.sha` is recorded when the PR is opened and
+          # goes stale as `main` advances, so diffing against it blames the PR for
+          # everything merged to `main` since (#732). Prefer the merge commit's parent.
+          EVENT_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          # On `pull_request`, HEAD is the synthetic merge commit (refs/pull/N/merge):
+          # HEAD^1 is the current base-branch tip and HEAD^2 the PR head, so
+          # `HEAD^1...HEAD` is exactly the PR's own changes. Needs fetch-depth: 0.
+          if git rev-parse --verify --quiet HEAD^2 >/dev/null; then
+            BASE_SHA="$(git rev-parse HEAD^1)"
+          else
+            # Not a merge commit (e.g. a non-PR checkout): fall back to the event base.
+            echo "::warning::HEAD is not a merge commit; falling back to pull_request.base.sha"
+            BASE_SHA="$EVENT_BASE_SHA"
+          fi
+          if [ -z "$BASE_SHA" ]; then
+            echo "::error::Could not determine a base commit to diff against."
+            exit 1
+          fi
+          echo "Diffing against base $BASE_SHA"
+          python3 scripts/contributor-guard.py --base "$BASE_SHA"
