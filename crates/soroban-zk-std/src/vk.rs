@@ -38,18 +38,24 @@ use soroban_zk_core::{G1Affine, ZkError};
 use crate::groth16::{g1_from_bytes, g2_from_bytes, Groth16VerifyingKey};
 use crate::pairing::{g1_to_bytes, G2Affine};
 
-/// Maximum size (in bytes) of a single on-ledger chunk.
+/// Maximum size in bytes of each serialized verification-key storage chunk.
 ///
-/// Soroban limits the size of a single ledger entry; keeping each chunk well
-/// under that bound guarantees `save_vk` never hits the per-entry ceiling even
-/// for very large verification keys. 32 KiB is comfortably below the protocol
-/// limit and keeps reads cheap.
+/// `save_vk` splits the serialized key into consecutive slices of at most this
+/// size, storing each slice in its own persistent ledger entry. This keeps every
+/// entry comfortably below Soroban's per-entry size limit, even for large keys;
+/// the final chunk may be smaller.
 pub const VK_CHUNK_SIZE: usize = 32 * 1024;
 
-/// Lower TTL bound (ledgers) for VK entries. Entries are extended when they
-/// fall to this value or below. ~1 day at 5s ledger close.
+/// TTL threshold in ledgers for VK entries.
+///
+/// Entries are extended when their remaining TTL reaches this threshold or
+/// below. At an assumed 5-second ledger close, 17,280 ledgers is approximately
+/// 1 day.
 pub const VK_TTL_THRESHOLD: u32 = 17_280;
-/// Target TTL (ledgers) VK entries are extended to. ~30 days at 5s ledger close.
+/// Target TTL in ledgers for VK entries after extension.
+///
+/// At an assumed 5-second ledger close, 518,400 ledgers is approximately
+/// 30 days.
 pub const VK_TTL_AMOUNT: u32 = 518_400;
 
 /// Serialized size of one uncompressed G1 point.
@@ -59,20 +65,22 @@ const VK_HEADER_BYTES: usize = G1_BYTES + 3 * 128 + 4;
 
 /// Storage keys for the chunked verification-key layout.
 ///
-/// `VkMeta` records how many chunks exist and the total serialized length;
-/// `VkChunk(i)` holds the `i`-th byte slice. The enum discriminant namespaces
-/// these keys in XDR, so they cannot collide with plain `Symbol`/`String` keys
-/// an external dApp might use.
+/// `VkMeta` identifies the metadata entry; `VkChunk(i)` identifies chunk `i` of
+/// the serialized key. The `#[contracttype]` enum gives these keys a distinct
+/// XDR representation, preventing collisions with other storage key types.
 #[contracttype]
 #[derive(Clone)]
 pub enum VkStorageKey {
-    /// Header describing the chunked payload.
+    /// Key for the [`VkMeta`] entry describing the chunked payload.
     VkMeta,
-    /// The `i`-th chunk of the serialized verification key.
+    /// Key for the `i`-th byte chunk of the serialized verification key.
     VkChunk(u32),
 }
 
 /// Header stored at [`VkStorageKey::VkMeta`].
+///
+/// It lets the loader know how many chunk entries to read and how many bytes the
+/// complete serialized key must contain.
 #[contracttype]
 #[derive(Clone)]
 pub struct VkMeta {
@@ -193,6 +201,16 @@ pub fn vk_from_bytes(_env: &Env, bytes: &Bytes) -> Result<OwnedVerifyingKey, ZkE
 /// higher-indexed chunks are removed so no stale VK data (or its rent) lingers
 /// on the ledger. Callers must enforce authorization before invoking this (see
 /// `ZkContract::set_verifying_key`).
+///
+/// The persistent storage entries written are:
+///
+/// | Key | Value | TTL |
+/// | --- | --- | --- |
+/// | [`VkStorageKey::VkChunk`] for each chunk index | Consecutive slice of the serialized key, up to [`VK_CHUNK_SIZE`] bytes | Extended using [`VK_TTL_THRESHOLD`] and [`VK_TTL_AMOUNT`] |
+/// | [`VkStorageKey::VkMeta`] | [`VkMeta`] with the chunk count and total serialized length | Extended using [`VK_TTL_THRESHOLD`] and [`VK_TTL_AMOUNT`] |
+///
+/// When replacing a larger key with a smaller one, chunks whose indices are no
+/// longer in use are removed; they are not entries written by the replacement.
 pub fn save_vk(env: &Env, vk: &Groth16VerifyingKey) -> Result<(), ZkError> {
     let bytes = vk_to_bytes(env, vk);
     let total = bytes.len() as usize;
