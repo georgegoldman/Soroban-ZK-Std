@@ -375,4 +375,152 @@ mod tests {
 
         assert_eq!(a.try_mul(&b), Err(ZkError::InvalidInput));
     }
+
+    // ---- Ring identities of `add`, `sub` and `scalar_mul` (issue #845) ----
+
+    type Dense6 = DensePolynomial<6>;
+
+    fn fr(v: u64) -> u256 {
+        u256::from(v)
+    }
+
+    /// `r - 1`, i.e. `-1` in the BN254 scalar field; exercises modular wraparound.
+    fn minus_one() -> u256 {
+        Bn254::FR_MODULUS - one()
+    }
+
+    /// Compare two polynomials by their canonical (trailing-zero-stripped)
+    /// coefficients, and check both sides really are canonical.
+    fn assert_poly_eq(lhs: &Dense6, rhs: &Dense6) {
+        for p in [lhs, rhs] {
+            if let Some(last) = p.coeffs().last() {
+                assert_ne!(*last, zero(), "non-canonical trailing zero in {:?}", p);
+            }
+        }
+        assert_eq!(lhs.coeffs(), rhs.coeffs());
+        assert_eq!(lhs.is_zero(), rhs.is_zero());
+        assert_eq!(lhs.degree(), rhs.degree());
+    }
+
+    /// Polynomials of different degrees and lengths, including the zero
+    /// polynomial, a constant, coefficients near the modulus and a pair whose
+    /// sum cancels the leading term (degree drop on `add`).
+    fn sample_polys() -> [Dense6; 7] {
+        [
+            Dense6::zero(),
+            dense(&[fr(7)]),
+            dense(&[fr(3), fr(5)]),
+            dense(&[fr(1), zero(), fr(9)]),
+            dense(&[minus_one(), fr(2), minus_one(), fr(4), fr(11)]),
+            dense(&[fr(2), fr(4), fr(6), Bn254::FR_MODULUS - fr(11)]),
+            // Trailing zeros in the input are stripped to degree 1.
+            dense(&[fr(5), minus_one(), zero(), zero()]),
+        ]
+    }
+
+    fn dense(coeffs: &[u256]) -> Dense6 {
+        Dense6::from_coefficients_slice(coeffs).unwrap()
+    }
+
+    fn sample_points() -> [u256; 5] {
+        [zero(), one(), fr(2), fr(123_456_789), minus_one()]
+    }
+
+    #[test]
+    fn dense_add_is_commutative() {
+        let polys = sample_polys();
+        for a in &polys {
+            for b in &polys {
+                assert_poly_eq(&a.add(b), &b.add(a));
+            }
+        }
+    }
+
+    #[test]
+    fn dense_add_with_leading_cancellation_normalizes() {
+        // (1 + 2x + 5x^2) + (3 + 4x - 5x^2) = 4 + 6x
+        let a = dense(&[fr(1), fr(2), fr(5)]);
+        let b = dense(&[fr(3), fr(4), Bn254::FR_MODULUS - fr(5)]);
+        let expected = dense(&[fr(4), fr(6)]);
+
+        assert_poly_eq(&a.add(&b), &expected);
+        assert_poly_eq(&b.add(&a), &expected);
+        assert_eq!(a.add(&b).degree(), 1);
+    }
+
+    #[test]
+    fn dense_sub_self_is_zero() {
+        for a in &sample_polys() {
+            let diff = a.sub(a);
+            assert!(diff.is_zero());
+            assert_poly_eq(&diff, &Dense6::zero());
+        }
+    }
+
+    #[test]
+    fn dense_add_then_sub_round_trips() {
+        let polys = sample_polys();
+        for a in &polys {
+            for b in &polys {
+                assert_poly_eq(&a.add(b).sub(b), a);
+            }
+        }
+    }
+
+    #[test]
+    fn dense_zero_is_additive_identity() {
+        let z = Dense6::zero();
+        for a in &sample_polys() {
+            assert_poly_eq(&a.add(&z), a);
+            assert_poly_eq(&z.add(a), a);
+            assert_poly_eq(&a.sub(&z), a);
+        }
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn dense_scalar_mul_by_zero_is_zero() {
+        for a in &sample_polys() {
+            let scaled = a.scalar_mul(zero());
+            assert!(scaled.is_zero());
+            assert_poly_eq(&scaled, &Dense6::zero());
+        }
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn dense_scalar_mul_by_one_is_identity() {
+        for a in &sample_polys() {
+            assert_poly_eq(&a.scalar_mul(one()), a);
+        }
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn dense_evaluate_is_linear_over_add() {
+        let polys = sample_polys();
+        for a in &polys {
+            for b in &polys {
+                let sum = a.add(b);
+                for x in sample_points() {
+                    assert_eq!(
+                        sum.evaluate(x),
+                        Bn254::add(a.evaluate(x), b.evaluate(x)),
+                        "(a + b)(x) != a(x) + b(x) for a={:?}, b={:?}, x={}",
+                        a.coeffs(),
+                        b.coeffs(),
+                        x
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn dense_evaluate_zero_polynomial_is_zero() {
+        let z = Dense6::zero();
+        for x in sample_points() {
+            assert_eq!(z.evaluate(x), zero());
+        }
+    }
 }
