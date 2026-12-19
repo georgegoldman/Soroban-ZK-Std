@@ -39,15 +39,20 @@ make guard        # checks your title/files/diff/formatting against our PR rules
 
 ### Editor configuration
 
-Three files keep formatting consistent across editors and CI:
+**Rust formatting** is enforced by `cargo fmt` on stable 1.100.0. The expected settings are
+`max_width = 100`, `tab_spaces = 4`, `trailing_comma = "Vertical"`, `imports_granularity = "Crate"`,
+and `group_imports = "StdExternalCrate"`. CI runs `cargo fmt --all -- --check` on every PR; run
+`make fmt` locally before pushing.
 
-| File | Scope | Purpose |
-| :--- | :--- | :--- |
-| `.editorconfig` | whole repo | Indent style/size, line endings, charset for every file type. EditorConfig is natively supported by VS Code, JetBrains IDEs, Vim, Neovim, and many others — no plugin required. |
-| `rustfmt.toml` | Rust source | Explicitly pins `max_width`, `tab_spaces`, import grouping and trailing-comma style to match `cargo fmt` stable defaults. CI runs `cargo fmt --all -- --check` on every PR. |
-| `frontend/.prettierrc` | `frontend/` only | Prettier options (2-space indent, `es5` trailing commas, `printWidth` 100, LF endings) for TypeScript, TSX and JSON files in the docs site. |
+**Frontend formatting** (`frontend/`) is handled by Prettier. `frontend/.prettierrc` pins
+2-space indent, `es5` trailing commas, `printWidth 100`, and LF line endings. Install Prettier
+with `pnpm add -D prettier` inside `frontend/` to auto-format on save.
 
-If your editor supports EditorConfig, it will pick up indentation and line-ending rules automatically. For Rust, `cargo fmt` (or `make fmt`) is the source of truth; `rustfmt.toml` documents its settings explicitly. For the frontend, install Prettier (`pnpm add -D prettier` inside `frontend/`) to auto-format on save.
+**EditorConfig** (indent style/size, charset, line endings for every file type) and a root-level
+`rustfmt.toml` are pending a maintainer commit to the repository root — those files cannot be
+added by contributors due to the root-file guard. Until they land, configure your editor manually:
+4-space indent for `.rs` and `.toml`, 2-space for `.ts`/`.tsx`/`.json`/`.yml`, tabs for
+`Makefile`, and LF line endings everywhere.
 
 ## 2. The one command: `make ci-rust`
 
