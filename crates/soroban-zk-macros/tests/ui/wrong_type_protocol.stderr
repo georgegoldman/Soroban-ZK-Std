@@ -1,0 +1,5 @@
+error: `protocol` must be a string literal
+ --> tests/ui/wrong_type_protocol.rs:6:26
+  |
+6 | #[zk_verifier(protocol = 16, vk = VK)]
+  |                          ^^
