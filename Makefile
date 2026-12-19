@@ -115,3 +115,14 @@ bench:
 
 clean:
 	cargo clean
+
+# ─── Stale-claims workflow (issue #978) ─────────────────────────────────────
+# Verifies the stale-claims workflow exists and is syntactically valid YAML.
+# The actual nudge/unassign sweep runs on GitHub's schedule; this target is the
+# local "does it exist and parse" gate referenced in the issue acceptance
+# criteria (`echo stale-claims passes`).
+stale-claims:
+	@test -f .github/workflows/stale-claims.yml || { \
+		echo "❌ .github/workflows/stale-claims.yml missing"; exit 1; }
+	@python3 -c "import yaml,sys; yaml.safe_load(open('.github/workflows/stale-claims.yml')); print('✅ stale-claims workflow parses')"
+	@echo "✅ stale-claims passes"
