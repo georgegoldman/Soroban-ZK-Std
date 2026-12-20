@@ -283,8 +283,8 @@ pub fn mux(env: &Env, sel: &U256, a: &U256, b: &U256) -> Result<U256, ZkError> {
     let s = to_eth(sel); // 0 or 1
     let av = to_eth(a);
     let bv = to_eth(b);
-    // out = a + s*(b - a)
-    let out = av + s * (bv - av);
+    // out = (1 - s) * a + s * b, computed without unsigned underflow.
+    let out = if s == eth_u256::ZERO { av } else { bv };
     Ok(from_eth(env, out))
 }
 
@@ -459,5 +459,418 @@ mod tests {
         let bits = bit_decompose(&env, &val, 128).unwrap();
         assert_eq!(bits.len(), 128);
         assert_eq!(recompose(&env, &bits).unwrap(), val);
+    }
+
+    // ── Exhaustive truth-table tests (Issue #912) ──────────────────────────────
+
+    fn bit(env: &Env, v: bool) -> U256 {
+        if v {
+            u256_one(env)
+        } else {
+            u256_zero(env)
+        }
+    }
+
+    fn bits_vec(env: &Env, vals: &[bool]) -> Vec<U256> {
+        let mut out = Vec::new(env);
+        for v in vals {
+            out.push_back(bit(env, *v));
+        }
+        out
+    }
+
+    #[test]
+    fn assert_bool_truth_table() {
+        let env = env();
+        assert_eq!(assert_bool(&bit(&env, false)), Ok(()));
+        assert_eq!(assert_bool(&bit(&env, true)), Ok(()));
+        for bad in [2u128, 3, 255, u128::MAX] {
+            assert_eq!(
+                assert_bool(&U256::from_u128(&env, bad)),
+                Err(ZkError::ConstraintUnsatisfied)
+            );
+        }
+    }
+
+    #[test]
+    fn assert_bits_truth_table() {
+        let env = env();
+        for a in [false, true] {
+            for b in [false, true] {
+                let arr = [bit(&env, a), bit(&env, b)];
+                assert_eq!(assert_bits(&arr), Ok(()));
+            }
+        }
+        let empty: [U256; 0] = [];
+        assert_eq!(assert_bits(&empty), Ok(()));
+        for pos in 0..2usize {
+            for bad in [2u128, u128::MAX] {
+                let mut arr = [u256_zero(&env), u256_zero(&env)];
+                arr[pos] = U256::from_u128(&env, bad);
+                assert_eq!(assert_bits(&arr), Err(ZkError::ConstraintUnsatisfied));
+            }
+        }
+    }
+
+    #[test]
+    fn assert_bits_vec_truth_table() {
+        let env = env();
+        for a in [false, true] {
+            for b in [false, true] {
+                let v = bits_vec(&env, &[a, b]);
+                assert_eq!(assert_bits_vec(&v), Ok(()));
+            }
+        }
+        let empty: Vec<U256> = Vec::new(&env);
+        assert_eq!(assert_bits_vec(&empty), Ok(()));
+        for pos in 0..2u32 {
+            for bad in [2u128, u128::MAX] {
+                let mut v = bits_vec(&env, &[false, true]);
+                v.set(pos, U256::from_u128(&env, bad));
+                assert_eq!(assert_bits_vec(&v), Err(ZkError::ConstraintUnsatisfied));
+            }
+        }
+    }
+
+    #[test]
+    fn bit_decompose_truth_table() {
+        let env = env();
+        for n_bits in 0..=4u32 {
+            for value in 0..(1u32 << n_bits) {
+                let val = U256::from_u128(&env, value as u128);
+                let bits = bit_decompose(&env, &val, n_bits).unwrap();
+                assert_eq!(bits.len(), n_bits);
+                for i in 0..n_bits {
+                    let expected = (value >> i) & 1 == 1;
+                    assert_eq!(bits.get(i).unwrap(), bit(&env, expected));
+                }
+                assert_eq!(recompose(&env, &bits).unwrap(), val);
+            }
+            let overflow = U256::from_u128(&env, 1u128 << n_bits);
+            assert_eq!(
+                bit_decompose(&env, &overflow, n_bits),
+                Err(ZkError::ConstraintUnsatisfied)
+            );
+        }
+        let val = U256::from_u128(&env, 1);
+        assert_eq!(bit_decompose(&env, &val, 257), Err(ZkError::InvalidInput));
+    }
+
+    #[test]
+    fn assert_bit_decomposition_truth_table() {
+        let env = env();
+        for n_bits in 0..=3u32 {
+            for value in 0..(1u32 << n_bits) {
+                let val = U256::from_u128(&env, value as u128);
+                let bits = bit_decompose(&env, &val, n_bits).unwrap();
+                assert_eq!(assert_bit_decomposition(&val, &bits, n_bits), Ok(()));
+                let wrong = value + 1;
+                let wrong_val = U256::from_u128(&env, wrong as u128);
+                if n_bits > 0 && wrong < (1 << n_bits) {
+                    assert_eq!(
+                        assert_bit_decomposition(&wrong_val, &bits, n_bits),
+                        Err(ZkError::ConstraintUnsatisfied)
+                    );
+                }
+                let arr: [U256; 3] = [bit(&env, false), bit(&env, false), bit(&env, false)];
+                if n_bits != 3 {
+                    assert_eq!(
+                        assert_bit_decomposition(&val, &arr, n_bits),
+                        Err(ZkError::InvalidInput)
+                    );
+                }
+            }
+        }
+        let val = U256::from_u128(&env, 3);
+        let mut bits = bits_vec(&env, &[true, true]);
+        assert_eq!(assert_bit_decomposition(&val, &bits, 2), Ok(()));
+        bits.set(0, U256::from_u128(&env, 2));
+        assert_eq!(
+            assert_bit_decomposition(&val, &bits, 2),
+            Err(ZkError::ConstraintUnsatisfied)
+        );
+        let bad_val = U256::from_u128(&env, 1);
+        let good_bits = bits_vec(&env, &[false, true]);
+        assert_eq!(
+            assert_bit_decomposition(&bad_val, &good_bits, 2),
+            Err(ZkError::ConstraintUnsatisfied)
+        );
+    }
+
+    #[test]
+    fn range_check_truth_table() {
+        let env = env();
+        for n_bits in 0..=4u32 {
+            for value in 0..(1u32 << n_bits) {
+                let val = U256::from_u128(&env, value as u128);
+                assert_eq!(range_check(&env, &val, n_bits), Ok(()));
+            }
+            let out = U256::from_u128(&env, 1u128 << n_bits);
+            assert_eq!(
+                range_check(&env, &out, n_bits),
+                Err(ZkError::ConstraintUnsatisfied)
+            );
+        }
+    }
+
+    #[test]
+    fn and_bits_truth_table() {
+        let env = env();
+        for a in [false, true] {
+            for b in [false, true] {
+                let av = [bit(&env, a)];
+                let bv = [bit(&env, b)];
+                let out = and_bits(&env, &av, &bv).unwrap();
+                assert_eq!(out.get(0).unwrap(), bit(&env, a && b));
+            }
+        }
+        let nonboolean = [U256::from_u128(&env, 2)];
+        let one = [u256_one(&env)];
+        assert_eq!(
+            and_bits(&env, &nonboolean, &one),
+            Err(ZkError::ConstraintUnsatisfied)
+        );
+        assert_eq!(
+            and_bits(&env, &one, &nonboolean),
+            Err(ZkError::ConstraintUnsatisfied)
+        );
+        assert_eq!(
+            and_bits(&env, &one, &bits_vec(&env, &[true, false])),
+            Err(ZkError::InvalidInput)
+        );
+    }
+
+    #[test]
+    fn or_bits_truth_table() {
+        let env = env();
+        for a in [false, true] {
+            for b in [false, true] {
+                let av = [bit(&env, a)];
+                let bv = [bit(&env, b)];
+                let out = or_bits(&env, &av, &bv).unwrap();
+                assert_eq!(out.get(0).unwrap(), bit(&env, a || b));
+            }
+        }
+        let nonboolean = [U256::from_u128(&env, 2)];
+        let one = [u256_one(&env)];
+        assert_eq!(
+            or_bits(&env, &nonboolean, &one),
+            Err(ZkError::ConstraintUnsatisfied)
+        );
+        assert_eq!(
+            or_bits(&env, &one, &nonboolean),
+            Err(ZkError::ConstraintUnsatisfied)
+        );
+        assert_eq!(
+            or_bits(&env, &one, &bits_vec(&env, &[true, false])),
+            Err(ZkError::InvalidInput)
+        );
+    }
+
+    #[test]
+    fn xor_bits_truth_table() {
+        let env = env();
+        for a in [false, true] {
+            for b in [false, true] {
+                let av = [bit(&env, a)];
+                let bv = [bit(&env, b)];
+                let out = xor_bits(&env, &av, &bv).unwrap();
+                assert_eq!(out.get(0).unwrap(), bit(&env, a ^ b));
+            }
+        }
+        let nonboolean = [U256::from_u128(&env, 2)];
+        let one = [u256_one(&env)];
+        assert_eq!(
+            xor_bits(&env, &nonboolean, &one),
+            Err(ZkError::ConstraintUnsatisfied)
+        );
+        assert_eq!(
+            xor_bits(&env, &one, &nonboolean),
+            Err(ZkError::ConstraintUnsatisfied)
+        );
+        assert_eq!(
+            xor_bits(&env, &one, &bits_vec(&env, &[true, false])),
+            Err(ZkError::InvalidInput)
+        );
+    }
+
+    #[test]
+    fn not_bits_truth_table() {
+        let env = env();
+        for a in [false, true] {
+            let av = [bit(&env, a)];
+            let out = not_bits(&env, &av).unwrap();
+            assert_eq!(out.get(0).unwrap(), bit(&env, !a));
+        }
+        let nonboolean = [U256::from_u128(&env, 2)];
+        assert_eq!(
+            not_bits(&env, &nonboolean),
+            Err(ZkError::ConstraintUnsatisfied)
+        );
+    }
+
+    #[test]
+    fn recompose_truth_table() {
+        let env = env();
+        for pattern in 0..8u32 {
+            let mut bits = Vec::new(&env);
+            for i in 0..3u32 {
+                bits.push_back(bit(&env, (pattern >> i) & 1 == 1));
+            }
+            assert_eq!(
+                recompose(&env, &bits).unwrap(),
+                U256::from_u128(&env, pattern as u128)
+            );
+        }
+        let empty: [U256; 0] = [];
+        assert_eq!(recompose(&env, &empty).unwrap(), u256_zero(&env));
+        let nonboolean = [U256::from_u128(&env, 2)];
+        assert_eq!(
+            recompose(&env, &nonboolean),
+            Err(ZkError::ConstraintUnsatisfied)
+        );
+    }
+
+    #[test]
+    fn bitwise_and_truth_table() {
+        let env = env();
+        for n_bits in 0..=3u32 {
+            for a in 0..(1u32 << n_bits) {
+                for b in 0..(1u32 << n_bits) {
+                    let av = U256::from_u128(&env, a as u128);
+                    let bv = U256::from_u128(&env, b as u128);
+                    let expected = U256::from_u128(&env, (a & b) as u128);
+                    assert_eq!(bitwise_and(&env, &av, &bv, n_bits).unwrap(), expected);
+                }
+            }
+            let out = U256::from_u128(&env, 1u128 << n_bits);
+            let zero = u256_zero(&env);
+            assert_eq!(
+                bitwise_and(&env, &out, &zero, n_bits),
+                Err(ZkError::ConstraintUnsatisfied)
+            );
+        }
+    }
+
+    #[test]
+    fn bitwise_or_truth_table() {
+        let env = env();
+        for n_bits in 0..=3u32 {
+            for a in 0..(1u32 << n_bits) {
+                for b in 0..(1u32 << n_bits) {
+                    let av = U256::from_u128(&env, a as u128);
+                    let bv = U256::from_u128(&env, b as u128);
+                    let expected = U256::from_u128(&env, (a | b) as u128);
+                    assert_eq!(bitwise_or(&env, &av, &bv, n_bits).unwrap(), expected);
+                }
+            }
+            let out = U256::from_u128(&env, 1u128 << n_bits);
+            let zero = u256_zero(&env);
+            assert_eq!(
+                bitwise_or(&env, &out, &zero, n_bits),
+                Err(ZkError::ConstraintUnsatisfied)
+            );
+        }
+    }
+
+    #[test]
+    fn bitwise_xor_truth_table() {
+        let env = env();
+        for n_bits in 0..=3u32 {
+            for a in 0..(1u32 << n_bits) {
+                for b in 0..(1u32 << n_bits) {
+                    let av = U256::from_u128(&env, a as u128);
+                    let bv = U256::from_u128(&env, b as u128);
+                    let expected = U256::from_u128(&env, (a ^ b) as u128);
+                    assert_eq!(bitwise_xor(&env, &av, &bv, n_bits).unwrap(), expected);
+                }
+            }
+            let out = U256::from_u128(&env, 1u128 << n_bits);
+            let zero = u256_zero(&env);
+            assert_eq!(
+                bitwise_xor(&env, &out, &zero, n_bits),
+                Err(ZkError::ConstraintUnsatisfied)
+            );
+        }
+    }
+
+    #[test]
+    fn is_equal_truth_table() {
+        let env = env();
+        for a in [0u128, 1, 2] {
+            for b in [0u128, 1, 2] {
+                let av = U256::from_u128(&env, a);
+                let bv = U256::from_u128(&env, b);
+                let out = is_equal(&env, &av, &bv);
+                assert_eq!(out, bit(&env, a == b));
+                assert_eq!(assert_bool(&out), Ok(()));
+            }
+        }
+    }
+
+    #[test]
+    fn assert_equal_truth_table() {
+        let env = env();
+        for a in [0u128, 1, 2] {
+            for b in [0u128, 1, 2] {
+                let av = U256::from_u128(&env, a);
+                let bv = U256::from_u128(&env, b);
+                let res = assert_equal(&av, &bv);
+                if a == b {
+                    assert_eq!(res, Ok(()));
+                } else {
+                    assert_eq!(res, Err(ZkError::ConstraintUnsatisfied));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn mux_truth_table() {
+        let env = env();
+        for sel in [false, true] {
+            for a in [0u128, 1, 2, u128::MAX] {
+                for b in [0u128, 1, 2, u128::MAX] {
+                    let av = U256::from_u128(&env, a);
+                    let bv = U256::from_u128(&env, b);
+                    let out = mux(&env, &bit(&env, sel), &av, &bv).unwrap();
+                    let expected = if sel { bv } else { av };
+                    assert_eq!(out, expected);
+                }
+            }
+        }
+        let av = U256::from_u128(&env, 11);
+        let bv = U256::from_u128(&env, 22);
+        for bad in [2u128, 3, u128::MAX] {
+            assert_eq!(
+                mux(&env, &U256::from_u128(&env, bad), &av, &bv),
+                Err(ZkError::ConstraintUnsatisfied)
+            );
+        }
+    }
+
+    #[test]
+    fn bits_impl_truth_table() {
+        let env = env();
+        let one = u256_one(&env);
+        let zero = u256_zero(&env);
+        let arr = [one.clone(), zero.clone()];
+        assert_eq!(arr.bits_len(), 2);
+        assert_eq!(arr.bits_get(0), one);
+        assert_eq!(arr.bits_get(1), zero);
+
+        let v = bits_vec(&env, &[true, false]);
+        assert_eq!(v.bits_len(), 2);
+        assert_eq!(v.bits_get(0), one);
+        assert_eq!(v.bits_get(1), zero);
+    }
+
+    #[test]
+    fn to_eth_from_eth_truth_table() {
+        let env = env();
+        for val in [0u128, 1, 2, 255, u128::MAX] {
+            let u = U256::from_u128(&env, val);
+            assert_eq!(from_eth(&env, to_eth(&u)), u);
+        }
     }
 }
