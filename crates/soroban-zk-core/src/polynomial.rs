@@ -375,4 +375,26 @@ mod tests {
 
         assert_eq!(a.try_mul(&b), Err(ZkError::InvalidInput));
     }
+
+    #[test]
+    fn dense_try_mul_ok_at_capacity_and_err_past_it() {
+        let a = DensePolynomial::<3>::from_coefficients_slice(&[one(), one()]).unwrap();
+        let b = DensePolynomial::<3>::from_coefficients_slice(&[one(), one()]).unwrap();
+
+        let product = a.try_mul(&b).unwrap();
+        assert_eq!(product.len, 3);
+        assert_eq!(product.degree(), 2);
+
+        let c = DensePolynomial::<3>::from_coefficients_slice(&[one(), one(), one()]).unwrap();
+        assert_eq!(a.try_mul(&c), Err(ZkError::InvalidInput));
+    }
+
+    #[test]
+    fn dense_from_coefficients_slice_rejects_oversized_slice() {
+        let coeffs = [one(), one(), one(), one()];
+        assert_eq!(
+            DensePolynomial::<3>::from_coefficients_slice(&coeffs),
+            Err(ZkError::InvalidInput)
+        );
+    }
 }
