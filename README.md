@@ -1,4 +1,8 @@
 # Soroban-ZK-Std
+
+[![CI](https://github.com/georgegoldman/Soroban-ZK-Std/actions/workflows/ci.yml/badge.svg)](https://github.com/georgegoldman/Soroban-ZK-Std/actions/workflows/ci.yml)
+[![Security & Malware Scan](https://github.com/georgegoldman/Soroban-ZK-Std/actions/workflows/security-scan.yml/badge.svg)](https://github.com/georgegoldman/Soroban-ZK-Std/actions/workflows/security-scan.yml)
+
 **A High-Performance Cryptographic Standard Library for Stellar Protocol 25 ZK-Primitives.**
 *Built by [Neslabs](https://neslabs.io/)*
 
@@ -26,15 +30,23 @@ While Protocol 25 ("X-Ray") introduced native host functions for BN254 pairing c
 ## Public Good Impact & Use Cases
 This is foundational infrastructure for the Stellar ecosystem. It empowers developers to build:
 - **Shielded RWA Transfers**: Private tokenized assets that maintain regulatory visibility via ElGamal Viewing Keys (see our [Shielded Asset Template](./contracts/shielded-asset-template)).
-- **Configurable Privacy**: Integration with [Association Set Providers (ASPs)](./docs/ASP_Integration.md) for compliance.
+- **Configurable Privacy**: Integration with [Association Set Providers (ASPs)](./frontend/content/docs/integration-and-verification/ASP_Integration.mdx) for compliance.
 - **Trustless Governance**: ZK-Voting and anonymous contribution tracking for Stellar-native DAOs.
 
 ## Installation
 Add this to your `Cargo.toml`:
 ```toml
 [dependencies]
-zk-soroban = { git = "https://github.com/georgegoldman/Soroban-ZK-Std" }
+soroban-zk-std = { git = "https://github.com/georgegoldman/Soroban-ZK-Std" }
 ```
+
+Library-only consumers should use `default-features = false`; enable `features = ["contract"]` if you need `ZkContract`.
+
+## Supported proof systems & gadgets
+
+**Proof systems:** Groth16, PLONK-KZG, Halo2-IPA, Bulletproofs, and STARK/FRI.
+
+**Gadgets:** boolean, non-native arithmetic, lookup tables (LUT), and hashing (Poseidon2, Rescue-Prime, SHA-256).
 
 ## 🛠️ Contributing to Soroban-ZK-Std
 Soroban-ZK-Std is a high-performance, no_std cryptographic library optimized specifically for the Stellar network. Because we operate within the strict limits of the Soroban Virtual Machine, our contribution standards are higher than standard Rust projects.
@@ -70,12 +82,12 @@ To keep the library modular, we split the code into three distinct areas:
 | Component         | Path                          | Purpose                                                                 |
 |------------------|-------------------------------|-------------------------------------------------------------------------|
 | soroban-zk-core          | crates/soroban-zk-core/               | Pure Math. Elliptic curve logic, Field arithmetic, and U256 mappings. No Soroban dependencies here. |
-| zk-soroban       | crates/zk-soroban/            | Stellar Integration. Traits that extend the Soroban Env, host-function mappings, and XDR conversion. |
+| soroban-zk-std   | crates/soroban-zk-std/        | Stellar Integration. Traits that extend the Soroban Env, host-function mappings, and XDR conversion. |
 | verifier-sample  | contracts/verifier-sample/    | Integration Tests. A sample contract used to verify WASM size and gas costs. |
 
 **Rule:** 
 
-If you are adding a new mathematical primitive (e.g., a new Curve), it goes in `soroban-zk-core`. If you are adding a tool for developers to use in their contracts, it goes in `zk-soroban`.
+If you are adding a new mathematical primitive (e.g., a new Curve), it goes in `soroban-zk-core`. If you are adding a tool for developers to use in their contracts, it goes in `soroban-zk-std`.
 
 ### 📥 How to Add Your Code
 
@@ -101,7 +113,14 @@ cargo test -p <your-crate-name>
 ## 🚦 The "Green Light" Checklist
 Before submitting a Pull Request (PR), you **must** run the local bouncer. Read [CONTRIBUTING.md](CONTRIBUTING.md) for the full rules and [SECURITY.md](SECURITY.md) to report vulnerabilities privately.
 
-0. **Everything at once:** `make ci-rust` (security scan, fmt, clippy `-D warnings`, tests, WASM ≤ 64 KB) and `make guard` (PR title / issue link / file rules). The steps below are the individual pieces.
+0. **Everything at once:** `make ci-rust` and `make guard` (PR title / issue link / file rules). `make ci-rust` runs, in order:
+   1. `security-check` — security scan
+   2. `fmt-check` — formatting check
+   3. `clippy` — linting with `-D warnings`
+   4. `test-release` — release-mode tests
+   5. `wasm-size-check` — WASM size check (≤ 64 KB)
+
+   The steps below are the individual pieces.
 
 1. **Linting:** `make clippy` (Must have 0 warnings).
 2. **Formatting:** `make fmt` (Standardizes style).
