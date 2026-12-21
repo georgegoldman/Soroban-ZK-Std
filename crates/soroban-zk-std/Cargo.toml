@@ -64,5 +64,10 @@ soroban-sdk = { workspace = true, features = ["testutils"] }
 [[bench]]
 name = "instruction_cost"
 
+[[example]]
+name = "merkle_membership"
+path = "../../examples/merkle_membership.rs"
+required-features = ["contract"]
+
 [lints]
 workspace = true

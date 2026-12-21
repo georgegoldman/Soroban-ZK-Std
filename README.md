@@ -36,6 +36,13 @@ Add this to your `Cargo.toml`:
 zk-soroban = { git = "https://github.com/georgegoldman/Soroban-ZK-Std" }
 ```
 
+## Examples
+Run the Poseidon2 incremental Merkle tree membership example (inserts 4 leaves, builds an inclusion proof, prints the root and path, and verifies the proof):
+```bash
+cargo run --example merkle_membership
+```
+Source: [`examples/merkle_membership.rs`](./examples/merkle_membership.rs)
+
 ## 🛠️ Contributing to Soroban-ZK-Std
 Soroban-ZK-Std is a high-performance, no_std cryptographic library optimized specifically for the Stellar network. Because we operate within the strict limits of the Soroban Virtual Machine, our contribution standards are higher than standard Rust projects.
 

@@ -710,6 +710,13 @@ impl Poseidon2Sponge {
         }
     }
 
+    /// Reset the sponge state and rate cursor while keeping cached constants.
+    pub(crate) fn reset(&mut self) {
+        let z = U256::from_u128(&self.env, 0);
+        self.state = vec![&self.env, z.clone(), z.clone(), z];
+        self.rate_idx = 0;
+    }
+
     /// Absorb a slice of BN254 Fr field elements into the sponge.
     pub fn absorb(&mut self, inputs: &[U256]) {
         for input in inputs {
