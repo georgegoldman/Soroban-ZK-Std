@@ -53,3 +53,7 @@ required-features = ["prover"]
 [[test]]
 name = "bulletproofs_stack"
 required-features = ["prover"]
+
+[[test]]
+name = "bulletproofs_production"
+required-features = ["prover"]
