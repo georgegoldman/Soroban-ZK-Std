@@ -442,3 +442,9 @@ To add new event types or enhance existing ones:
 3. Update this documentation
 4. Add tests in `crates/soroban-zk-std/src/events.rs`
 5. Update example contracts to demonstrate usage
+
+
+## Historical Notes
+
+- [Feature Structured Events](docs/history/FEATURE_STRUCTURED_EVENTS.md)
+- [Implementation Summary](docs/history/IMPLEMENTATION_SUMMARY.md)
