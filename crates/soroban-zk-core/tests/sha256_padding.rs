@@ -265,3 +265,89 @@ fn invariant_padded_length_depends_only_on_length_not_content() {
         "padded_length must be identical for equal-length inputs regardless of content"
     );
 }
+
+// ── Issue #839: padded_length / pad_message / pad_into agreement ─────────────
+
+/// For every input length in `0..=200`, `padded_length`, `pad_message` and
+/// `pad_into` must agree on the padded length.
+///
+/// `pad_message` writes into a fixed `MAX_PADDED_LEN` (128-byte) stack buffer,
+/// so lengths whose padded size exceeds that buffer must return
+/// `Err(ZkError::InvalidInput)` instead of truncating.  For every length that
+/// fits within `MAX_PADDED_LEN` the three APIs must produce the same padded
+/// bytes.
+#[test]
+fn padded_length_matches_pad_message_and_pad_into_for_0_to_200() {
+    for n in 0..=200usize {
+        // Deterministic, non-trivial pattern so byte positions are distinct.
+        let input: Vec<u8> = (0..n)
+            .map(|i| (i as u8).wrapping_mul(37).wrapping_add(11))
+            .collect();
+
+        let pl = padded_length(n).expect("padded_length must succeed for n <= 200");
+        assert_eq!(
+            pl % BLOCK_SIZE,
+            0,
+            "padded_length({n}) = {pl} is not a multiple of {BLOCK_SIZE}"
+        );
+
+        // `pad_into` with an exactly sized buffer must report the same length.
+        let mut out = vec![0u8; pl];
+        let written = pad_into(&input, &mut out)
+            .expect("pad_into must succeed with a buffer of padded_length(n) bytes");
+        assert_eq!(
+            written, pl,
+            "pad_into length for n={n} must equal padded_length({n})"
+        );
+
+        // The marker byte sits right after the message.
+        assert_eq!(out[n], 0x80, "marker byte for n={n}");
+
+        // Every byte between the marker and the length field is zero-filled.
+        for (offset, &byte) in out[n + 1..pl - 8].iter().enumerate() {
+            assert_eq!(
+                byte,
+                0,
+                "zero-fill byte at index {} for n={n}",
+                n + 1 + offset
+            );
+        }
+
+        // The final 8 bytes encode the bit length as a big-endian u64.
+        let expected_bits = (n as u64)
+            .checked_mul(8)
+            .expect("bit length fits in u64 for n <= 200");
+        assert_eq!(
+            &out[pl - 8..pl],
+            &expected_bits.to_be_bytes(),
+            "big-endian bit-length field for n={n}"
+        );
+
+        if pl <= MAX_PADDED_LEN {
+            // Within the fixed stack buffer, `pad_message` must agree exactly.
+            let padded = pad_message(&input)
+                .expect("pad_message must succeed when padded length <= MAX_PADDED_LEN");
+            assert_eq!(
+                padded.len, pl,
+                "pad_message({n}).len must equal padded_length({n})"
+            );
+            assert_eq!(
+                padded.as_slice().len(),
+                pl,
+                "pad_message({n}).as_slice().len() must equal padded_length({n})"
+            );
+            assert_eq!(
+                padded.as_slice(),
+                out.as_slice(),
+                "pad_message({n}) bytes must match pad_into({n})"
+            );
+        } else {
+            // Beyond the supported stack buffer, `pad_message` must fail cleanly.
+            assert_eq!(
+                pad_message(&input),
+                Err(ZkError::InvalidInput),
+                "pad_message({n}) must return InvalidInput when padded length exceeds MAX_PADDED_LEN"
+            );
+        }
+    }
+}
