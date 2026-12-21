@@ -209,6 +209,64 @@ mod tests {
     }
 
     #[test]
+    fn sensitive_buffer_zero_resets_inner_to_zero_value() {
+        let mut scalar = SensitiveBuffer::new(0xDEAD_BEEF_CAFE_BABEu64);
+        scalar.zero();
+        assert_eq!(*scalar.as_ref(), 0u64, "u64 inner value must be zero");
+
+        let mut wide = SensitiveBuffer::new([0xA5u8; 32]);
+        wide.zero();
+        assert_eq!(*wide.as_ref(), [0u8; 32], "array inner value must be zero");
+
+        let mut nested = SensitiveBuffer::new([[0xFFu8; 8]; 4]);
+        nested.zero();
+        assert_eq!(*nested.as_ref(), [[0u8; 8]; 4]);
+
+        // Zeroing an already-zero buffer is idempotent.
+        scalar.zero();
+        assert_eq!(*scalar.as_ref(), 0u64);
+    }
+
+    #[test]
+    fn sensitive_buffer_as_ref_and_as_mut_access_same_storage() {
+        let mut buf = SensitiveBuffer::new(7u64);
+        let shared_ptr: *const u64 = buf.as_ref() as *const u64;
+
+        {
+            let mutable_ptr: *mut u64 = buf.as_mut() as *mut u64;
+            assert_eq!(
+                mutable_ptr as *const u64, shared_ptr,
+                "as_ref and as_mut must point at the same storage"
+            );
+            *buf.as_mut() = 0x1122_3344_5566_7788u64;
+        }
+
+        assert_eq!(*buf.as_ref(), 0x1122_3344_5566_7788u64);
+        assert_eq!(buf.as_ref() as *const u64, shared_ptr);
+
+        let mut bytes = SensitiveBuffer::new([0u8; 4]);
+        bytes.as_mut()[2] = 0xAB;
+        assert_eq!(*bytes.as_ref(), [0, 0, 0xAB, 0]);
+    }
+
+    #[test]
+    fn sensitive_buffer_into_inner_returns_stored_value_without_panicking() {
+        let stored = SensitiveBuffer::new(0x0123_4567_89AB_CDEFu64);
+        assert_eq!(stored.into_inner(), 0x0123_4567_89AB_CDEFu64);
+
+        let mut array_buf = SensitiveBuffer::new([0xAAu8; 32]);
+        array_buf.as_mut()[17] = 0x55;
+        let mut expected = [0xAAu8; 32];
+        expected[17] = 0x55;
+        assert_eq!(array_buf.into_inner(), expected);
+
+        // `into_inner` after `zero()` returns the zero value.
+        let mut zeroed = SensitiveBuffer::new(99u32);
+        zeroed.zero();
+        assert_eq!(zeroed.into_inner(), 0u32);
+    }
+
+    #[test]
     fn sensitive_vec_zeroes_on_drop() {
         use sensitive_vec::SensitiveVec;
         extern crate alloc;
