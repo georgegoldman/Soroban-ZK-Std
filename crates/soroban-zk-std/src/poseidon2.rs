@@ -960,6 +960,67 @@ mod tests {
         assert_ne!(out, U256::from_u128(&env, 0));
     }
 
+    /// Deterministic xorshift64 generator, so the "random" vectors below are
+    /// reproducible from run to run.
+    fn next_u64(state: &mut u64) -> u64 {
+        let mut x = *state;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        *state = x;
+        x
+    }
+
+    /// `hash_to_field_cached` (Issue #124) is an optimisation of
+    /// `hash_to_field`, so it must return exactly the same digest (Issue #907).
+    ///
+    /// Covers every input length from 0 to 8 (the empty input included) with
+    /// pseudo-random 128-bit values, which are always below the BN254 Fr
+    /// modulus. Each length also runs the cached call a second time: the first
+    /// call populates the instance-storage cache and the second reads it back.
+    #[test]
+    fn cached_matches_uncached_for_lengths_zero_to_eight() {
+        let env = env();
+        let id = env.register(crate::ZkContract, ());
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+
+        for len in 0..=8usize {
+            let mut inputs = [(); 8].map(|_| U256::from_u128(&env, 0));
+            for slot in inputs.iter_mut().take(len) {
+                let hi = next_u64(&mut state) as u128;
+                let lo = next_u64(&mut state) as u128;
+                *slot = U256::from_u128(&env, (hi << 64) | lo);
+            }
+            let slice = &inputs[..len];
+
+            let expected = hash_to_field(&env, slice);
+            let first = env.as_contract(&id, || hash_to_field_cached(&env, slice));
+            let second = env.as_contract(&id, || hash_to_field_cached(&env, slice));
+
+            // Cache miss (cold instance storage) and cache hit must agree with
+            // the uncached reference.
+            assert_eq!(first, expected, "cached call differs at len {len}");
+            assert_eq!(
+                second, expected,
+                "repeated cached call differs at len {len}"
+            );
+        }
+    }
+
+    /// The empty input must hash identically through both entry points.
+    #[test]
+    fn cached_empty_input_matches_uncached() {
+        let env = env();
+        let id = env.register(crate::ZkContract, ());
+
+        let expected = hash_to_field(&env, &[]);
+        let first = env.as_contract(&id, || hash_to_field_cached(&env, &[]));
+        let second = env.as_contract(&id, || hash_to_field_cached(&env, &[]));
+
+        assert_eq!(first, expected);
+        assert_eq!(second, expected);
+    }
+
     #[test]
     fn absorb_three_elements_triggers_two_permutations() {
         // 3 inputs: absorb fills rate=2 (permute), then 1 left → permute on squeeze
