@@ -1,6 +1,6 @@
 #![no_std]
 use ethnum::u256;
-
+pub mod gadgets;
 pub mod elgamal {
     use super::*;
 
