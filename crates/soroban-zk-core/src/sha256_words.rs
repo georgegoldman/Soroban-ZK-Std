@@ -550,6 +550,22 @@ mod tests {
     }
 
     #[test]
+    fn pack_field_slice_buffer_empty_and_too_long() {
+        let v = u256::from(1u8);
+        let mut empty: [u32; 0] = [];
+        assert_eq!(
+            pack_field_slice_into(&[v], &mut empty),
+            Err(ZkError::InvalidInput)
+        );
+
+        let mut too_long = [0u32; 9]; // needs 8 words, 9 provided
+        assert_eq!(
+            pack_field_slice_into(&[v], &mut too_long),
+            Err(ZkError::InvalidInput)
+        );
+    }
+
+    #[test]
     fn pack_field_slice_rejects_out_of_range() {
         let bad = Bn254::FR_MODULUS;
         let mut out = [0u32; 8];
@@ -591,6 +607,32 @@ mod tests {
         assert_eq!(
             unpack_words_to_fields(&words, &mut out),
             Err(ZkError::InvalidInput)
+        );
+
+        let mut too_short = [u256::ZERO; 1];
+        assert_eq!(
+            unpack_words_to_fields(&words, &mut too_short),
+            Err(ZkError::InvalidInput)
+        );
+
+        let mut empty: [u256; 0] = [];
+        assert_eq!(
+            unpack_words_to_fields(&words, &mut empty),
+            Err(ZkError::InvalidInput)
+        );
+    }
+
+    #[test]
+    fn unpack_fields_rejects_out_of_range() {
+        let bad = Bn254::FR_MODULUS.to_be_bytes();
+        let mut words = [0u32; 8];
+        for (i, chunk) in bad.chunks_exact(4).enumerate() {
+            words[i] = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        }
+        let mut out = [u256::ZERO; 1];
+        assert_eq!(
+            unpack_words_to_fields(&words, &mut out),
+            Err(ZkError::InvalidFieldElement)
         );
     }
 
