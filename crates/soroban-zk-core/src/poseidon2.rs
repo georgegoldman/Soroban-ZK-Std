@@ -857,8 +857,8 @@ pub fn hash_to_fr(bytes: &[u8]) -> u256 {
 
 #[cfg(test)]
 mod tests {
-    use proptest::prelude::*;
     use super::*;
+    use proptest::prelude::*;
 
     #[test]
     #[cfg_attr(miri, ignore)]
