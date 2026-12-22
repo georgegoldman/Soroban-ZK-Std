@@ -748,6 +748,10 @@ impl Poseidon2Sponge {
     ///
     /// Each element is added (mod r) into the current rate position. When the
     /// rate is full, the permutation is applied and absorption continues.
+    ///
+    /// Repeated calls are equivalent to one call with the inputs concatenated:
+    /// the sponge keeps its state and rate position across calls, and padding is
+    /// applied only in [`Self::squeeze`]. An empty slice is a no-op.
     pub fn absorb(&mut self, inputs: &[u256]) {
         for &input in inputs {
             self.state[self.rate_idx] = Bn254::add(self.state[self.rate_idx], input);
@@ -1041,5 +1045,72 @@ mod tests {
         let mut long = [0u8; 64];
         long[0] = 1;
         assert_ne!(hash_to_fq(&short), hash_to_fq(&long));
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn sponge_absorb_chunked_matches_single_absorb() {
+        let a = u256::from(1u8);
+        let b = u256::from(2u8);
+        let c = u256::from(3u8);
+
+        let mut one_shot = Poseidon2Sponge::new();
+        one_shot.absorb(&[a, b, c]);
+        let out_one_shot = one_shot.squeeze();
+
+        let mut chunked = Poseidon2Sponge::new();
+        chunked.absorb(&[a]);
+        chunked.absorb(&[b, c]);
+        let out_chunked = chunked.squeeze();
+
+        assert_eq!(out_one_shot, out_chunked);
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn sponge_absorb_chunks_across_rate_boundary() {
+        // RATE is 2, so 5 inputs cross the permutation boundary twice.
+        let inputs: [u256; 5] = [
+            u256::from(4u8),
+            u256::from(5u8),
+            u256::from(6u8),
+            u256::from(7u8),
+            u256::from(8u8),
+        ];
+
+        let mut one_shot = Poseidon2Sponge::new();
+        one_shot.absorb(&inputs);
+        let out_one_shot = one_shot.squeeze();
+
+        let mut chunks = Poseidon2Sponge::new();
+        chunks.absorb(&inputs[..1]);
+        chunks.absorb(&inputs[1..3]);
+        chunks.absorb(&inputs[3..]);
+        let out_chunks = chunks.squeeze();
+
+        assert_eq!(out_one_shot, out_chunks);
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn sponge_empty_absorb_is_noop() {
+        let out_new = Poseidon2Sponge::new().squeeze();
+
+        let mut with_empty = Poseidon2Sponge::new();
+        with_empty.absorb(&[]);
+        assert_eq!(with_empty.squeeze(), out_new);
+
+        // An empty absorb between non-empty chunks must not change the result.
+        let a = u256::from(9u8);
+        let b = u256::from(10u8);
+        let mut reference = Poseidon2Sponge::new();
+        reference.absorb(&[a, b]);
+        let out_reference = reference.squeeze();
+
+        let mut with_gap = Poseidon2Sponge::new();
+        with_gap.absorb(&[a]);
+        with_gap.absorb(&[]);
+        with_gap.absorb(&[b]);
+        assert_eq!(with_gap.squeeze(), out_reference);
     }
 }
