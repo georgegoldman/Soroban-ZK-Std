@@ -35,6 +35,63 @@
 //! `N` must be a **power of two** and `N >= 2` for folding operations.
 //! [`fold_generators`] and [`fold_generators_rounds`] return
 //! [`ZkError::InvalidInput`] immediately if either invariant is violated.
+//!
+//! # Generator Derivation Procedure & Domain Separation
+//!
+//! Independent verifiers must be able to reproduce the nothing-up-my-sleeve
+//! generator vectors `g` and `h` deterministically without trusting any setup
+//! ceremony.  Each generator point `P_i` on BN254 G1 (`y^2 = x^3 + 3 mod p`)
+//! is derived using **SHA-256 try-and-increment**:
+//!
+//! 1. **Domain-separation tag (DST):**
+//!    ```text
+//!    "soroban-zk-std:ipa:generators:bn254:v1"
+//!    ```
+//!    For the `g` basis vector, append `b":g"`; for the `h` basis vector,
+//!    append `b":h"`.
+//! 2. **Try-and-increment loop:** For generator index `i` (4-byte big-endian
+//!    `u32`) and counter `ctr = 0, 1, 2, ...` (4-byte big-endian `u32`):
+//!    - Compute `digest = SHA256(DST || label || be32(i) || be32(ctr))`.
+//!    - Interpret `digest` as a big-endian 256-bit integer `x`.
+//!    - If `x >= p` (the BN254 base field prime), increment `ctr` and retry.
+//!    - Compute `rhs = (x^3 + 3) mod p`.
+//!    - Because `p ≡ 3 (mod 4)`, test quadratic residuosity via
+//!      `y = rhs^((p + 1) / 4) mod p`.  If `y^2 mod p == rhs`, accept `(x, y)`
+//!      (choosing the canonical even `y`, or `p - y` if `y` is odd).
+//!    - Otherwise increment `ctr` and retry.
+//!
+//! Because BN254 G1 has cofactor `h = 1`, every valid affine point `(x, y)`
+//! on `y^2 = x^3 + 3` is already in the prime-order subgroup.
+//!
+//! ## Reference Script (First 4 Generators)
+//!
+//! The following standalone Python 3 script regenerates the first 4 `g`
+//! generators using only the standard library:
+//!
+//! ```python
+//! import hashlib, struct
+//!
+//! P = 21888242871839275222246405745257275088696311157297823662689037894645226208583
+//! DST = b"soroban-zk-std:ipa:generators:bn254:v1"
+//!
+//! def derive_generator(label: bytes, index: int) -> tuple[int, int]:
+//!     ctr = 0
+//!     while True:
+//!         msg = DST + label + struct.pack(">II", index, ctr)
+//!         x = int.from_bytes(hashlib.sha256(msg).digest(), "big")
+//!         if x < P:
+//!             rhs = (pow(x, 3, P) + 3) % P
+//!             y = pow(rhs, (P + 1) // 4, P)
+//!             if (y * y) % P == rhs:
+//!                 if y & 1:
+//!                     y = P - y
+//!                 return (x, y)
+//!         ctr += 1
+//!
+//! for i in range(4):
+//!     x, y = derive_generator(b":g", i)
+//!     print(f"g[{i}] = ({hex(x)}, {hex(y)})")
+//! ```
 
 #![allow(clippy::needless_range_loop)]
 

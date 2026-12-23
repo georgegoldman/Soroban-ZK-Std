@@ -894,6 +894,62 @@ mod tests {
         assert_eq!(vk_from_bytes(&e, &bytes).unwrap(), vk);
     }
 
+    #[test]
+    fn vk_from_bytes_rejects_truncation_at_every_offset() {
+        let e = env();
+        let vk = vk_with_ic(2);
+        let valid = vk_to_bytes(&e, &vk.as_vk());
+        assert_eq!(vk_from_bytes(&e, &valid).unwrap(), vk);
+
+        for cut in 0..valid.len() {
+            let truncated = valid.slice(0..cut);
+            assert_eq!(
+                vk_from_bytes(&e, &truncated),
+                Err(ZkError::DeserializationError),
+                "expected DeserializationError when truncated to {cut} bytes"
+            );
+        }
+    }
+
+    #[test]
+    fn vk_from_bytes_rejects_trailing_bytes() {
+        let e = env();
+        let vk = vk_with_ic(2);
+        let valid = vk_to_bytes(&e, &vk.as_vk());
+
+        for extra in [1usize, 4, 32, G1_BYTES] {
+            let mut oversized = valid.clone();
+            for i in 0..extra {
+                oversized.push_back(i as u8);
+            }
+            assert_eq!(
+                vk_from_bytes(&e, &oversized),
+                Err(ZkError::DeserializationError),
+                "expected DeserializationError with {extra} trailing bytes"
+            );
+        }
+    }
+
+    #[test]
+    fn vk_from_bytes_rejects_corrupted_length_prefix() {
+        let e = env();
+        let vk = vk_with_ic(2);
+        let valid = vk_to_bytes(&e, &vk.as_vk());
+        let raw: Vec<u8> = valid.iter().collect();
+
+        // Corrupt the 4-byte big-endian `ic_len` at bytes 448..452.
+        for bad_len in [0u32, 1, 3, 1024, 0x0100_0000, u32::MAX] {
+            let mut mutated = raw.clone();
+            mutated[448..452].copy_from_slice(&bad_len.to_be_bytes());
+            let bytes = Bytes::from_slice(&e, &mutated);
+            assert_eq!(
+                vk_from_bytes(&e, &bytes),
+                Err(ZkError::DeserializationError),
+                "expected DeserializationError for corrupted ic_len={bad_len}"
+            );
+        }
+    }
+
     // Touch Groth16Proof so the import is not flagged unused in builds that
     // exclude some features.
     #[allow(dead_code)]
