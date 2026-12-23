@@ -1,0 +1,22 @@
+# Errors and troubleshooting
+
+Contract error codes are stable and intentionally avoid exposing proof or
+payroll data.
+
+| Code | Error | Typical cause | Fix |
+| ---: | --- | --- | --- |
+| 1 | `InvalidFieldElement` | Scalar is greater than or equal to the modulus | Re-encode the scalar in canonical field form |
+| 2 | `InvalidInput` | Empty or mismatched input collections | Match the public-input count and required lengths |
+| 3 | `DeserializationError` | Malformed proof or verifying-key bytes | Submit canonical encoded bytes |
+| 4 | `HostError` | Soroban host operation unavailable or rejected | Check CAP support and input limits |
+| 5 | `StorageError` | Required verifying key or state is missing | Restore the key/state before verifying |
+| 6 | `ConstraintUnsatisfied` | Witness violates a circuit constraint | Rebuild the witness and verify boundary values |
+| 7 | `ReplayDetected` | Nullifier was already accepted | Use a fresh proof/nullifier |
+| 8 | `VerificationFailed` | Proof equation did not verify | Check the verifying key, proof, and public inputs |
+
+## Common checks
+
+- Verify key bytes before storing them and reject malformed encodings.
+- Ensure public-input count and scalar bounds are checked before verification.
+- Confirm persistent storage has not expired before retrying a verification.
+- Keep proof bytes, keys, and witness values out of logs and user-facing errors.
