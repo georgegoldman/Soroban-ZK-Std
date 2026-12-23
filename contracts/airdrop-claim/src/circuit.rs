@@ -6,8 +6,9 @@
 //! every negative path go through the genuine pairing check.
 //!
 //! Hash: Poseidon2 over BN254 (t = 3, d = 5, R_F = 8, R_P = 56), driven as the
-//! same capacity-zero, rate-2 sponge as `soroban_zk_std::poseidon2::hash_to_field`,
-//! with the round constants read from `soroban_zk_std::cache::round_constants`.
+//! same 10*-padded, capacity-domain-separated rate-2 sponge as
+//! `soroban_zk_std::poseidon2::hash_to_field`, with the round constants read
+//! from `soroban_zk_std::cache::round_constants`.
 //! `reference_poseidon2_matches_library` in `test.rs` pins the native
 //! implementation below to the on-chain host permutation.
 //!
@@ -23,7 +24,7 @@
 //! `H(left, right)`.
 
 use ark_bn254::Fr;
-use ark_ff::{AdditiveGroup, Field};
+use ark_ff::{AdditiveGroup, Field, PrimeField};
 use ark_relations::gr1cs::{
     ConstraintSynthesizer, ConstraintSystemRef, LinearCombination, SynthesisError, Variable,
 };
@@ -37,6 +38,17 @@ pub const NULLIFIER_DOMAIN: u64 = 1;
 const FULL_HALF: usize = 4;
 const PARTIAL: usize = 56;
 const ROUNDS: usize = 2 * FULL_HALF + PARTIAL;
+
+/// 10* padding marker and capacity domain tag matching `soroban_zk_std::poseidon2`.
+const DOMAIN_CAPACITY_HI: u128 = 0x736f726f62616e2d;
+const DOMAIN_CAPACITY_LO: u128 = 0x7a6b2d70322d7631;
+
+fn domain_capacity() -> Fr {
+    let mut b = [0u8; 32];
+    b[..16].copy_from_slice(&DOMAIN_CAPACITY_HI.to_be_bytes());
+    b[16..].copy_from_slice(&DOMAIN_CAPACITY_LO.to_be_bytes());
+    Fr::from_be_bytes_mod_order(&b)
+}
 
 /// Poseidon2 BN254 t = 3 parameters.
 #[derive(Clone)]
@@ -82,8 +94,8 @@ impl Poseidon2Params {
         }
     }
 
-    /// Capacity-zero, rate-2 sponge hash (absorb all, permute on every full
-    /// block, then one final permutation and output `state[0]`).
+    /// Rate-2 sponge hash with 10* padding and capacity-domain separation,
+    /// matching `soroban_zk_std::poseidon2::hash_to_field`.
     pub fn hash(&self, inputs: &[Fr]) -> Fr {
         let mut s = [Fr::ZERO; 3];
         let mut idx = 0;
@@ -95,6 +107,8 @@ impl Poseidon2Params {
                 idx = 0;
             }
         }
+        s[idx] += Fr::ONE;
+        s[2] += domain_capacity();
         self.permute(&mut s);
         s[0]
     }
@@ -222,6 +236,8 @@ fn hash_gadget(
             idx = 0;
         }
     }
+    s[idx] = s[idx].add(&Wire::constant(Fr::ONE));
+    s[2] = s[2].add(&Wire::constant(domain_capacity()));
     permute_gadget(cs, p, &mut s)?;
     Ok(s[0].clone())
 }
