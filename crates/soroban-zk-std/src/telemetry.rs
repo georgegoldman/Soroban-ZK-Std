@@ -380,6 +380,58 @@ mod tests {
         assert_eq!(env.events().all().events().len(), 5);
     }
 
+    #[test]
+    fn emit_verification_event_publishes_expected_event_for_each_proof_type() {
+        let cases = [
+            (ProofType::Groth16, "groth16", 2u32, 4u32),
+            (ProofType::Halo2, "halo2", 3u32, 2u32),
+            (ProofType::Stark, "stark", 8u32, 0u32),
+            (ProofType::Plonk, "plonk", 4u32, 2u32),
+            (ProofType::Bulletproofs, "bulletprf", 1u32, 0u32),
+        ];
+
+        for (proof_type, expected_tag, public_input_len, pairing_count) in cases {
+            let env = Env::default();
+            let id = env.register(crate::ZkContract, ());
+
+            env.as_contract(&id, || {
+                emit_verification_event(&env, proof_type, public_input_len, pairing_count);
+            });
+
+            let expected_cycle_cost =
+                estimate_cycle_cost(proof_type, public_input_len, pairing_count);
+            assert!(
+                expected_cycle_cost > 0,
+                "cycle_cost estimate must be populated for {:?}",
+                proof_type
+            );
+
+            let mut expected_payload =
+                VerificationEvent::success(&env, expected_tag, public_input_len, 0, false);
+            expected_payload.cycle_cost = expected_cycle_cost;
+            expected_payload.pairing_count = pairing_count;
+
+            assert_eq!(
+                env.events().all(),
+                soroban_sdk::vec![
+                    &env,
+                    (
+                        id,
+                        soroban_sdk::vec![
+                            &env,
+                            soroban_sdk::String::from_str(&env, "zk_verification").into_val(&env),
+                            soroban_sdk::String::from_str(&env, expected_tag).into_val(&env),
+                            true.into_val(&env),
+                        ],
+                        expected_payload.into_val(&env),
+                    ),
+                ],
+                "unexpected event topic or payload for {:?}",
+                proof_type
+            );
+        }
+    }
+
     // ── ProofType::as_symbol ─────────────────────────────────────────────────
 
     #[test]

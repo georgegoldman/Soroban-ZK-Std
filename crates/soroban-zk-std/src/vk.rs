@@ -90,9 +90,13 @@ pub struct VkMeta {
 /// host. The backing allocator is provided by the downstream contract binary.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OwnedVerifyingKey {
+    /// Verification key `alpha` point in G1.
     pub alpha_g1: G1Affine,
+    /// Verification key `beta` point in G2.
     pub beta_g2: G2Affine,
+    /// Verification key `gamma` point in G2.
     pub gamma_g2: G2Affine,
+    /// Verification key `delta` point in G2.
     pub delta_g2: G2Affine,
     /// The `ic` (gamma_abc) G1 points, owned in host memory.
     pub ic: Vec<G1Affine>,

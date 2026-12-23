@@ -1,23 +1,48 @@
+//! Soroban Zero-Knowledge Standard Library (`soroban-zk-std`).
+//!
+//! Bridges pure `#![no_std]` BN254/Goldilocks cryptography from `soroban-zk-core`
+//! with Stellar Protocol 25 (CAP-0074 / CAP-0075) Soroban host functions,
+//! on-ledger verification-key storage, anti-replay nullifiers, and structured
+//! telemetry events.
+
 #![no_std]
+#![warn(missing_docs)]
 extern crate alloc;
 
+/// BLS12-381 KZG polynomial commitment verification and EIP-4844 blob helpers.
 pub mod bls12_381_kzg;
+/// Instance-storage cache for hot cryptographic constants and generators.
 pub mod cache;
+/// Structured, versioned Soroban verification events and failure diagnostics.
 pub mod events;
+/// Reusable in-circuit and host-backed cryptographic gadgets (boolean, LUT, hashes).
 pub mod gadgets;
+/// BN254 Groth16 proof deserialization, verification, and batch verification.
 pub mod groth16;
+/// Halo2 lookup-table and permutation storage keys and helpers.
 pub mod halo2;
+/// Low-level Soroban host-function bindings and big-endian marshalling helpers.
 pub mod host;
+/// Incremental Merkle tree state, proofs, and on-ledger storage keys.
 pub mod merkle_tree;
+/// Persistent anti-replay nullifier set for verified ZK proofs.
 pub mod nullifier;
+/// BN254 pairing checks backed by CAP-0074 host functions.
 pub mod pairing;
+/// PLONK with KZG polynomial commitment verification and batch verification.
 pub mod plonk_kzg;
+/// Poseidon2 hash wrappers backed by CAP-0075 host functions.
 pub mod poseidon2;
+/// STARK / FRI verifier primitives over the Goldilocks field.
 pub mod stark;
 pub use gadgets::hash::rescue_prime;
+/// Cycle-cost estimation and unified verification telemetry event emission.
 pub mod telemetry;
+/// High-level verifier traits and dispatch helpers.
 pub mod verifier;
+/// Chunked persistent verification-key storage and RAII verification context.
 pub mod vk;
+/// zkVM receipt verification helpers for RISC Zero and SP1.
 pub mod zkvm;
 
 /// Compile-time SnarkJS verifying-key embedding and the `#[zk_verifier]`
@@ -85,6 +110,7 @@ pub fn validate_soroban_scalar(_env: &Env, val: U256) -> bool {
 
 /// Helper trait to add this functionality directly to the Env
 pub trait ZkEnv {
+    /// Returns `true` if `val` is a canonical BN254 scalar field element (`< Fr::MODULUS`).
     fn is_bn254_scalar(&self, val: U256) -> bool;
 }
 

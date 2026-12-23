@@ -1,0 +1,25 @@
+name: Spell Check (typos)
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+
+permissions:
+  contents: read
+
+jobs:
+  typos:
+    name: Spell Check (typos)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Check spelling with typos
+        uses: crate-ci/typos@6811d542d7392374f07450328c61c6f759a29b41 # v1.31.1
+        with:
+          config: ./_typos.toml
