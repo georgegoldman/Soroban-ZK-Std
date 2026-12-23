@@ -1,16 +1,48 @@
-//! Rescue-Prime linear layer: MDS matrix construction and matrix-vector multiply
-//! over the BN254 scalar field `Fr` (Issue #452).
+//! Rescue-Prime (`Rescue-XLIX`) permutation over the BN254 scalar field `Fr`
+//! (Issues #451, #452, #692).
 //!
-//! # Mathematical Background
+//! Reference specification: Alan Szepieniec, Tomer Ashur, and Siemen Dhooghe,
+//! *"Rescue-Prime: a Standard Specification (SoK)"*, IACR Cryptology ePrint
+//! Archive, Paper 2020/1143 (<https://eprint.iacr.org/2020/1143>).
+//!
+//! # Permutation Structure
+//!
+//! The permutation operates in place on a state vector `state ∈ 𝔽_p^{STATE}`
+//! (`STATE = 3`, rate `r = 2`, capacity `c = 1`) over `𝔽_p = BN254 Fr`. Each
+//! of the [`ROUNDS`] (`= 6`) full rounds applies two half-rounds:
+//!
+//! ```text
+//! for r in 0..ROUNDS:
+//!     // First half-round (forward S-box)
+//!     state[i] ← state[i]^α                    (mod p)   for all i
+//!     state[i] ← state[i] + round_keys[2*r][i] (mod p)   for all i
+//!     state    ← M · state                     (mod p)
+//!
+//!     // Second half-round (inverse S-box)
+//!     state[i] ← state[i]^(α⁻¹)                (mod p)   for all i
+//!     state[i] ← state[i] + round_keys[2*r+1][i] (mod p) for all i
+//!     state    ← M · state                     (mod p)
+//! ```
+//!
+//! ## 1. S-Box Layer (`α` and `α⁻¹`)
+//!
+//! Rescue-Prime alternates a low-degree forward power map `S(x) = x^α` with
+//! its algebraic inverse `S⁻¹(x) = x^{α⁻¹}`, where `α · α⁻¹ ≡ 1 (mod p - 1)`.
+//! For BN254 `Fr`, `3 | (p - 1)` so `x³` is not a bijection; the smallest odd
+//! exponent with `gcd(α, p - 1) = 1` is `α = 5` (see [`sbox_alpha`] and
+//! [`sbox_alpha_inv`]). Both maps are evaluated via [`Bn254::pow`] over public
+//! exponents so execution is constant-time in the state elements.
+//!
+//! ## 2. MDS Linear Layer
 //!
 //! A **Maximum Distance Separable (MDS)** matrix `M` of dimension `m × m` over
 //! a finite field `𝔽_p` satisfies: every square sub-matrix of `M` is
 //! non-singular. This property guarantees that the linear layer achieves the
-//! maximum branch number `2m`, meaning any non-trivial input difference
-//! propagates to at least `m + 1` output components. This is the key diffusion
-//! property required for the security proof of Rescue-Prime.
+//! maximum branch number `m + 1`, meaning any non-trivial input difference
+//! propagates across all state elements. This is the key diffusion property
+//! required for the security argument of Rescue-Prime.
 //!
-//! ## Cauchy MDS Construction
+//! ### Cauchy MDS Construction
 //!
 //! Given two disjoint sequences `x₀, …, x_{m-1}` and `y₀, …, y_{m-1}` in
 //! `𝔽_p` (i.e. `xᵢ ≠ yⱼ` for all `i, j`), the Cauchy matrix is:
@@ -26,9 +58,10 @@
 //!   - `yⱼ = m + j + 1`       for `j = 0, …, m-1`
 //!
 //! This keeps `xᵢ − yⱼ` always non-zero in `𝔽_p` for any `m < (p-1)/2`,
-//! which is trivially satisfied here since `m = 3`.
+//! which is trivially satisfied here since `m = 3`. The precomputed entries
+//! are stored in [`CAUCHY_MDS`].
 //!
-//! ## Matrix-Vector Multiplication
+//! ### Matrix-Vector Multiplication
 //!
 //! Given state vector `v = [v₀, v₁, …, v_{m-1}]`, the output is:
 //!
@@ -39,13 +72,28 @@
 //! This is computed as a standard inner-product loop using the field's
 //! constant-time Montgomery multiply from [`crate::Bn254`].
 //!
-//! ## Complexity
+//! ### Complexity
 //!
 //! The naïve approach is `O(m²)` multiplications per application. For `m = 3`
 //! this is 9 multiplications and 6 additions per layer, which is optimal for a
 //! dense MDS matrix. Structured MDS matrices (e.g. Poseidon2's diagonal form)
 //! reduce this to `O(m)`, but Rescue-Prime requires a fully dense MDS for its
 //! security argument.
+//!
+//! ## 3. Round Constants
+//!
+//! The `2 * ROUNDS * STATE = 36` half-round constants in [`ROUND_KEYS`] are
+//! derived deterministically from SHAKE-256 seeded with the ASCII domain
+//! string `"Rescue-XLIX(<p>,3,1,128)"`, taking `ceil(bitlen(p) / 8) + 1 = 33`
+//! little-endian bytes per field element and reducing modulo `p`, matching
+//! IACR ePrint 2020/1143 §2.2 and `rescue_prime.sage`.
+//!
+//! # Reference Implementations
+//!
+//! - Repository Python reference script (cross-check vector generator, tracked
+//!   in Issue #454): `scripts/rescue_prime_reference.py`
+//! - Upstream KU Leuven / COSIC SageMath reference:
+//!   <https://github.com/KULeuven-COSIC/Marvellous/blob/master/rescue_prime.sage>
 
 #![allow(clippy::needless_range_loop)]
 
@@ -54,10 +102,27 @@ use ethnum::u256;
 
 // ── Geometry ─────────────────────────────────────────────────────────────────
 
-/// State width. Rate = `STATE - 1`, capacity = 1.
+/// Rescue-Prime sponge state width `m = 3` (`rate = STATE - 1 = 2`, `capacity = 1`).
 ///
-/// Changing this constant at the callsite also changes the MDS dimension;
-/// the Cauchy construction works for any `m` as long as `2m < p`.
+/// # Parameter Rationale (IACR ePrint 2020/1143, §2.1 & §2.4)
+///
+/// In the Rescue-Prime sponge specification (Szepieniec, Ashur, and Dhooghe,
+/// <https://eprint.iacr.org/2020/1143>), the state consists of `m = r + c`
+/// elements of `𝔽_p`:
+///
+/// - **Capacity `c = 1`**: Over the 254-bit BN254 scalar field `Fr`, a single
+///   capacity element provides `c · log₂(p) / 2 ≈ 127` bits of generic sponge
+///   collision and preimage security (standard 128-bit security tier).
+/// - **Rate `r = 2`**: Absorbs two field elements per permutation call, which
+///   is the natural 2-to-1 compression width for binary Merkle trees and
+///   matches the crate's Poseidon2 geometry (`t = 3, rate = 2, capacity = 1`).
+///
+/// Changing this constant also changes the MDS matrix dimension (`m × m`,
+/// [`CAUCHY_MDS`]) and the round-key table width ([`ROUND_KEYS`]); the Cauchy
+/// construction remains valid for any `m` satisfying `2m < p`.
+///
+/// See `scripts/rescue_prime_reference.py` (Issue #454) for the matching
+/// reference constants.
 pub const STATE: usize = 3;
 
 // ── MDS Matrix ───────────────────────────────────────────────────────────────
@@ -205,10 +270,12 @@ pub fn linear_layer(state: &mut [u256; STATE]) {
 
 // ── Full Rescue-Prime Permutation ─────────────────────────────────────────────
 
-/// Precomputed Rescue-Prime parameters: MDS matrix and `2 * ROUNDS` half-round keys.
+/// Precomputed Rescue-Prime parameters: Cauchy MDS matrix ([`CAUCHY_MDS`]) and
+/// `2 * ROUNDS` half-round keys ([`ROUND_KEYS`]).
 ///
 /// Constructed in `const` time via [`RescuePrimeCore::new`] with zero runtime
-/// field inversions or PRNG setup.
+/// field inversions or PRNG setup. See the module-level documentation for the
+/// full permutation structure and IACR ePrint 2020/1143 citation.
 pub struct RescuePrimeCore {
     /// The Cauchy MDS matrix.
     pub mds: MdsMat,
@@ -218,7 +285,34 @@ pub struct RescuePrimeCore {
     pub round_keys: [[u256; STATE]; 2 * ROUNDS],
 }
 
-/// Number of rounds in the Rescue-Prime permutation.
+/// Number of full rounds `N = 6` in the Rescue-Prime permutation (`2 * ROUNDS = 12`
+/// half-rounds, `2 * ROUNDS * STATE = 36` round constants).
+///
+/// # Parameter Rationale (IACR ePrint 2020/1143, §2.2 & §2.6)
+///
+/// In the Rescue-Prime specification (Szepieniec, Ashur, and Dhooghe,
+/// <https://eprint.iacr.org/2020/1143>, Algorithm 7), the round count `N` is
+/// derived from the Gröbner-basis algebraic attack bound: find the smallest
+/// `l₁` such that
+///
+/// ```text
+/// binomial(v(l₁) + d_con(l₁), v(l₁))² > 2^s
+/// ```
+///
+/// where `v(N) = m · (N - 1) + rate`, `d_con(N) = floor(0.5 · (α - 1) · m · (N - 1) + 2)`,
+/// and `s` is the target security level in bits, then apply a sanity floor and
+/// a 50% security margin: `N = ceil(1.5 · max(5, l₁))`.
+///
+/// For `m = 3`, `rate = 2`, and `α = 5`:
+/// - At `N = 6`, `v = 17` and `d_con = 32`, giving `binomial(49, 17)² ≈ 2^{84.7}`
+///   (above the 80-bit algebraic bound without the 50% margin).
+/// - Full 128-bit algebraic security with the paper's 50% margin requires
+///   `l₁ = 9` (`binomial(76, 26)² ≈ 2^{130.8}`), i.e. `N = ceil(1.5 · 9) = 14`.
+///
+/// This crate pins `ROUNDS = 6` as a compact configuration for Soroban's WASM
+/// and CPU instruction budget while keeping the SHAKE-256 domain seed
+/// `"Rescue-XLIX(<p>,3,1,128)"` and `2 * ROUNDS` half-round schedule aligned
+/// with `scripts/rescue_prime_reference.py` (Issue #454).
 pub const ROUNDS: usize = 6;
 
 impl RescuePrimeCore {
@@ -230,11 +324,10 @@ impl RescuePrimeCore {
         }
     }
 
-    /// Apply the `α`-th power S-box to a single field element.
+    /// Apply the `α`-th power S-box (`x ↦ x^α mod p`) to a single field element.
     ///
-    /// `α = 3` is the smallest odd exponent coprime to `p − 1` for the
-    /// BN254 scalar field (p − 1 is divisible by 2 and large primes, but 3
-    /// divides it only if `3 | (p-1)` — checked once in [`sbox_alpha`]).
+    /// Uses `α = 5` from [`sbox_alpha`], the smallest odd exponent coprime to
+    /// `p - 1` for the BN254 scalar field `Fr` (since `3 | (p - 1)`).
     #[inline(always)]
     pub fn sbox_fwd(&self, x: u256) -> u256 {
         // Constant-time forward S-box: x ↦ x^α mod p.
