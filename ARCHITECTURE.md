@@ -10,35 +10,47 @@ stack, CPU instruction, and ledger archival constraints.
 
 ## 1. Layered Workspace Architecture
 
-The Cargo workspace enforces a strict one-way dependency boundary between pure
-cryptography, Soroban host integration, and deployable smart contracts.
+The repository is organized into four Rust crates (`crates/*`), three reference
+Soroban smart contracts (`contracts/*`), and one TypeScript SDK package
+(`packages/soroban-zk-sdk`). The Cargo workspace enforces a strict one-way
+dependency boundary between pure cryptography, proc-macro codegen, Soroban host
+integration, CLI tooling, and deployable contracts.
 
-```text
-+-----------------------------------------------------------------------------+
-|                        Layer 3: Reference Contracts                         |
-|  contracts/verifier-sample          contracts/shielded-asset-template       |
-|  (WASM footprint / budget probe)    (ElGamal shielded transfers + Groth16)  |
-+--------------------------------------+--------------------------------------+
-                                       | depends on (default-features = false)
-                                       v
-+-----------------------------------------------------------------------------+
-|                    Layer 2: crates/soroban-zk-std                           |
-|  - Protocol 25 Host Bridge (host.rs, pairing.rs, poseidon2.rs)              |
-|  - Proof Verifiers (groth16.rs, plonk_kzg.rs, halo2.rs)                     |
-|  - On-Ledger State (vk.rs chunked VK & VerificationContext, cache.rs,       |
-|                     nullifier.rs anti-replay)                               |
-|  - Observability (events.rs, telemetry.rs) & Gadgets (boolean, lut, sha256) |
-+--------------------------------------+--------------------------------------+
-                                       | depends on
-                                       v
-+-----------------------------------------------------------------------------+
-|                    Layer 1: crates/soroban-zk-core                          |
-|  Pure #![no_std] Math — ZERO Soroban SDK dependencies (only ethnum v1.5.3)  |
-|  - BN254 Fq / Fr / Fq2 / G1 arithmetic & subgroup checks (lib.rs, g1.rs)    |
-|  - Proof math (groth16, plonk, halo2_ipa, bulletproofs, polynomial)         |
-|  - Hashing & word packing (poseidon2, rescue, sha256_padding, sha256_words) |
-|  - Memory hygiene (zeroize::{SensitiveBuffer, SensitiveVec})                |
-+-----------------------------------------------------------------------------+
+### Crate & Package Dependency Diagram
+
+```mermaid
+flowchart TB
+    subgraph Packages["TypeScript SDK & Tooling"]
+        SDK["packages/soroban-zk-sdk\n(Client serialization & proof formatting)"]
+    end
+
+    subgraph Contracts["Layer 3: Reference Contracts (contracts/*)"]
+        VS["contracts/verifier-sample\n(WASM footprint / budget probe)"]
+        SAT["contracts/shielded-asset-template\n(ElGamal shielded transfers + Groth16)"]
+        AC["contracts/airdrop-claim\n(Merkle + ZK airdrop claim)"]
+    end
+
+    subgraph Tooling["Developer CLI (crates/soroban-zk-cli)"]
+        CLI["crates/soroban-zk-cli\n(VK conversion, proof formatting, deploy helpers)"]
+    end
+
+    subgraph StdLayer["Layer 2: Soroban Host Bridge & Verifiers"]
+        STD["crates/soroban-zk-std\n(CAP-0074/0075 bridge, Groth16, PLONK-KZG,\nHalo2, STARK, BLS12-381 KZG, zkVM, VK, Nullifier)"]
+        MACROS["crates/soroban-zk-macros\n(#[zk_verifier], snarkjs_vk!, include_snarkjs_vk!)"]
+    end
+
+    subgraph CoreLayer["Layer 1: Pure #![no_std] Cryptography"]
+        CORE["crates/soroban-zk-core\n(BN254 Fq/Fr/Fq2/G1, Bulletproofs, IPA,\nPoseidon2, Rescue, SHA-256 helpers, zeroize)"]
+    end
+
+    SDK -. "calls deployed contracts / formats XDR" .-> Contracts
+    VS --> STD
+    SAT --> STD
+    AC --> STD
+    CLI --> CORE
+    CLI --> STD
+    STD --> CORE
+    STD --> MACROS
 ```
 
 ### Guest-vs-Host Execution Boundary (Protocol 25)
@@ -69,9 +81,12 @@ flowchart TB
 
 | Crate / Path | Dependencies | Responsibilities | Forbidden |
 | --- | --- | --- | --- |
-| `crates/soroban-zk-core` | `ethnum` (`default-features = false`) only | Pure field/curve math, proof algebra, FIPS-180-4 SHA-256 helpers, `SensitiveBuffer` zeroization, `ZkError` | `std::`, `soroban-sdk`, ledger storage, panics in library paths |
-| `crates/soroban-zk-std` | `soroban-zk-core`, `soroban-sdk` (`default-features = false`), `ethnum` | Host-guest big-endian conversion (`HostConvert`, `host.rs`), CAP-0074/CAP-0075 calls, chunked VK storage, `NullifierStore`, `cache`, `events`, `telemetry`, `gadgets`, optional `ZkContract` (`contract` feature) | Unbounded recursion, unvalidated curve coordinates crossing host boundary |
-| `contracts/*` | `soroban-sdk`, `soroban-zk-std` (`default-features = false`) | Application auth (`require_auth`), business state transitions, reference WASM size/budget benchmarks | Duplicating low-level curve math |
+| `crates/soroban-zk-core` | `ethnum` (`default-features = false`), `num-traits`, `itertools`, `sha2` | Pure `#![no_std]` field/curve math, Bulletproofs/IPA, Poseidon2/Rescue, FIPS-180-4 SHA-256 helpers, `SensitiveBuffer` zeroization, `ZkError` | `std::`, `soroban-sdk`, ledger storage, panics in library paths |
+| `crates/soroban-zk-macros` | `proc-macro2`, `quote`, `syn`, `serde_json` | Compile-time SnarkJS VK embedding (`snarkjs_vk!`, `include_snarkjs_vk!`) and `#[zk_verifier]` contract attribute | Runtime Soroban host calls or dynamic allocation in generated code |
+| `crates/soroban-zk-std` | `soroban-zk-core`, `soroban-zk-macros` (optional), `soroban-sdk` (`default-features = false`), `ethnum` | Host-guest big-endian conversion (`HostConvert`, `host.rs`), CAP-0074/CAP-0075 calls, Groth16/PLONK-KZG/Halo2/STARK/BLS12-381 KZG/zkVM verifiers, chunked VK storage, `NullifierStore`, `cache`, `events`, `telemetry`, `gadgets`, optional `ZkContract` (`contract` feature) | Unbounded recursion, unvalidated curve coordinates crossing host boundary |
+| `crates/soroban-zk-cli` | `soroban-zk-core`, `soroban-zk-std` (host `std` tooling) | Off-chain CLI for VK conversion, proof encoding, and deployment workflows | Linking into on-chain `wasm32v1-none` contract binaries |
+| `contracts/*` (`verifier-sample`, `shielded-asset-template`, `airdrop-claim`) | `soroban-sdk`, `soroban-zk-std` (`default-features = false`) | Application auth (`require_auth`), business state transitions, reference WASM size/budget benchmarks | Duplicating low-level curve math |
+| `packages/soroban-zk-sdk` | TypeScript / `@stellar/stellar-sdk` | Client-side proof formatting, XDR encoding, and contract invocation helpers | Holding secret keys or bypassing on-chain validation |
 
 Downstream contracts disable `soroban-zk-std`'s default `contract` feature so
 `ZkContract`'s exported entry points are not linked into their WASM binary.

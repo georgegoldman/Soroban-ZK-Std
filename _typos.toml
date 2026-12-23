@@ -1,0 +1,51 @@
+# Configuration for crate-ci/typos spell checker.
+# Allow-list domain-specific cryptographic, Soroban, and ZK identifiers.
+
+[files]
+extend-exclude = [
+    "Cargo.lock",
+    "frontend/pnpm-lock.yaml",
+    "frontend/lib/api-data.json",
+    "*.rss",
+    "*.rlib",
+]
+
+[default.extend-words]
+# Cryptographic & ZK terms
+arkworks = "arkworks"
+bn254 = "bn254"
+bulletprf = "bulletprf"
+bulletproofs = "bulletproofs"
+elgamal = "elgamal"
+ethnum = "ethnum"
+felt = "felt"
+felts = "felts"
+fri = "fri"
+fq = "fq"
+fq2 = "fq2"
+fr = "fr"
+g1 = "g1"
+g2 = "g2"
+goldilocks = "goldilocks"
+groth16 = "groth16"
+halo2 = "halo2"
+ipa = "ipa"
+kani = "kani"
+kzg = "kzg"
+miri = "miri"
+msm = "msm"
+nullifier = "nullifier"
+nullifiers = "nullifiers"
+pedersen = "pedersen"
+plonk = "plonk"
+poseidon2 = "poseidon2"
+risc0 = "risc0"
+snarkjs = "snarkjs"
+soroban = "soroban"
+sp1 = "sp1"
+u256 = "u256"
+wasm = "wasm"
+xdr = "xdr"
+zeroize = "zeroize"
+zeroized = "zeroized"
+zkvm = "zkvm"
