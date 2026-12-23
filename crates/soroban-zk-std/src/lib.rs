@@ -349,7 +349,22 @@ impl ZkContract {
                     inputs.push(eth_input);
                 }
 
-                groth16_verify(&env, &vk, &proof, &inputs)
+                let (ok, detail_ctx) = groth16_verify_detailed(&env, &vk, &proof, &inputs)?;
+                if !ok {
+                    let event = ZkVerificationEvent::failure(
+                        &env,
+                        proof_system,
+                        public_inputs_count,
+                        proof_length,
+                        anti_replay,
+                        &ZkContractError::ConstraintUnsatisfied,
+                        ZkVerificationStage::PairingCheck,
+                        detail_ctx.or_else(|| Some(ZkFailureContext::with_info(&env, "Groth16 verification failed"))),
+                    );
+                    publish_verification_event(&env, event);
+                    return Ok(false);
+                }
+                Ok(true)
             })();
 
             vk::clear_proof_context(&env);

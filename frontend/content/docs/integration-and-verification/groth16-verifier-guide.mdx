@@ -64,7 +64,7 @@ In `src/lib.rs`, import the core ZK and Soroban types:
 ```rust
 #![no_std]
 use soroban_sdk::{contract, contractimpl, Env, Vec, U256};
-use soroban_soroban_zk_core::{G1Affine, ZkError};
+use soroban_zk_core::{G1Affine, ZkError};
 use soroban_zk_std::{pairing::{pairing_check, G2Affine}, HostConvert};
 ```
 
@@ -120,7 +120,7 @@ fn compute_vk_x(public_inputs: &[U256], ic: &Vec<G1Affine>) -> Result<G1Affine, 
     let mut vk_x = ic.get(0).cloned().ok_or(ZkError::InvalidInput)?;
 
     for (i, input) in public_inputs.iter().enumerate() {
-        let scalar = Env::default().fr_from_u256(*input)?;
+        let scalar = env.fr_from_u256(*input)?;
         let term = ic.get(i + 1).unwrap().scalar_mul(scalar);
         vk_x = vk_x + term;
     }
@@ -129,7 +129,7 @@ fn compute_vk_x(public_inputs: &[U256], ic: &Vec<G1Affine>) -> Result<G1Affine, 
 }
 ```
 
-> In a real contract, avoid `Env::default()` inside helpers. Pass the `Env` through or perform conversion inside entry points.
+> In a real contract, avoid `Env::default()` inside helpers. Pass the contract `env` through or perform conversion inside entry points.
 
 ---
 
@@ -212,7 +212,7 @@ Below is a minimal verifier contract skeleton.
 ```rust
 #![no_std]
 use soroban_sdk::{contract, contractimpl, Env, U256, Vec};
-use soroban_soroban_zk_core::{G1Affine, ZkError};
+use soroban_zk_core::{G1Affine, ZkError};
 use soroban_zk_std::{pairing::{pairing_check, G2Affine}, HostConvert};
 
 pub struct Groth16Proof {
@@ -230,10 +230,15 @@ pub struct Groth16Vk {
 }
 
 fn negate_g1(point: G1Affine) -> G1Affine {
-    // Negation of a BN254 G1 point is done by negating the Y coordinate in Fq.
-    // In other words: `y' = q - y`, where `q` is the BN254 field modulus.
-    // Implement this using `soroban-zk-core` field helpers in production.
-    unimplemented!()
+    // Negate a BN254 G1 point by negating y in the base field: -P = (x, -y mod q).
+    // Identity (0, 0) stays unchanged.
+    if point.x == u256::from(0u8) && point.y == u256::from(0u8) {
+        return point;
+    }
+    G1Affine {
+        x: point.x,
+        y: Bn254::sub_fq(u256::from(0u8), point.y),
+    }
 }
 
 fn compute_vk_x(env: &Env, public_inputs: &[U256], ic: &Vec<G1Affine>) -> Result<G1Affine, ZkError> {
@@ -285,7 +290,7 @@ impl Groth16Verifier {
 
 ## 11. Test the verifier
 
-Create contract unit tests with `Env::default()`, register the contract, and call the generated client.
+Create contract unit tests, register the contract, and call the generated client. (Use `Env::default()` only in tests, not in contract code.)
 
 A useful first test is a simple BN254 identity pairing check to confirm `pairing_check` and the contract scaffolding work.
 
@@ -317,7 +322,7 @@ Invoke your entrypoint with proof bytes and public inputs encoded in the format 
 
 ## 14. Further reading
 
-- `docs/cap0075-integration-guide.mdx`
-- `docs/cross-contract-verification.mdx`
-- `contracts/verifier-sample/`
-- `GAS.md`
+- [CAP-0075 Integration Guide](./cap0075-integration-guide.mdx)
+- [Cross-Contract Verification](./cross-contract-verification.mdx)
+- [Verifier Sample Contract](https://github.com/georgegoldman/Soroban-ZK-Std/tree/main/contracts/verifier-sample)
+- [Gas Benchmarks](../../../GAS.md)

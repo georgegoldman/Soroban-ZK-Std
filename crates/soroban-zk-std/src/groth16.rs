@@ -36,13 +36,16 @@ impl Groth16Proof {
     /// Returns a tuple of (proof, error_context_option).
     pub fn from_bytes_detailed(bytes: &[u8]) -> Result<(Self, Option<ZkFailureContext>), ZkError> {
         if bytes.len() != 256 {
-            let _context = ZkFailureContext::deserialization_error(bytes.len() as u32);
-            return Err(ZkError::DeserializationError);
+            let context = ZkFailureContext::deserialization_error(bytes.len() as u32);
+            return Ok((Self { a: G1Affine { x: u256::from(0u8), y: u256::from(0u8) }, b: G2Affine { x: (u256::from(0u8), u256::from(0u8)), y: (u256::from(0u8), u256::from(0u8)) }, c: G1Affine { x: u256::from(0u8), y: u256::from(0u8) } }, Some(context)));
         }
 
-        let (a, _) = g1_from_bytes_detailed(&bytes[..64])?;
-        let (b, _) = g2_from_bytes_detailed(&bytes[64..192])?;
-        let (c, _) = g1_from_bytes_detailed(&bytes[192..])?;
+        let (a, a_ctx) = g1_from_bytes_detailed(&bytes[..64])?;
+        if let Some(context) = a_ctx { return Ok((Self { a, b: G2Affine { x: (u256::from(0u8), u256::from(0u8)), y: (u256::from(0u8), u256::from(0u8)) }, c: G1Affine { x: u256::from(0u8), y: u256::from(0u8) } }, Some(context))); }
+        let (b, b_ctx) = g2_from_bytes_detailed(&bytes[64..192])?;
+        if let Some(context) = b_ctx { return Ok((Self { a, b, c: G1Affine { x: u256::from(0u8), y: u256::from(0u8) } }, Some(context))); }
+        let (c, c_ctx) = g1_from_bytes_detailed(&bytes[192..])?;
+        if let Some(context) = c_ctx { return Ok((Self { a, b, c }, Some(context))); }
 
         Ok((Self { a, b, c }, None))
     }
@@ -83,7 +86,6 @@ pub fn groth16_verify_detailed(
     // Validate each public input and track which one fails
     for (index, input) in public_inputs.iter().enumerate() {
         if !Bn254::is_valid_scalar(*input) {
-            let _context = ZkFailureContext::invalid_input(index as u32);
             return Err(ZkError::InvalidFieldElement);
         }
     }
@@ -143,7 +145,6 @@ pub(crate) fn g2_from_bytes_detailed(
     bytes: &[u8],
 ) -> Result<(G2Affine, Option<ZkFailureContext>), ZkError> {
     if bytes.len() != 128 {
-        let _context = ZkFailureContext::deserialization_error(bytes.len() as u32);
         return Err(ZkError::DeserializationError);
     }
 
