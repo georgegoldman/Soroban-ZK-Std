@@ -142,4 +142,108 @@ mod tests {
         t4.absorb(&env, &Bytes::from_slice(&env, &long));
         assert_eq!(t3.squeeze_felt(&env), t4.squeeze_felt(&env));
     }
+
+    #[test]
+    fn identical_absorption_produces_identical_challenges() {
+        let env = env();
+        let digest = BytesN::from_array(&env, &[0xAB; 32]);
+        let payload = Bytes::from_slice(&env, b"soroban-zk-std-stark-domain");
+
+        let mut t1 = Transcript::new();
+        t1.absorb(&env, &payload);
+        t1.absorb_felt(&env, Felt::new(42));
+        t1.absorb_digest(&env, &digest);
+
+        let mut t2 = Transcript::new();
+        t2.absorb(&env, &payload);
+        t2.absorb_felt(&env, Felt::new(42));
+        t2.absorb_digest(&env, &digest);
+
+        assert_eq!(t1.squeeze(&env), t2.squeeze(&env));
+        assert_eq!(t1.squeeze_felt(&env), t2.squeeze_felt(&env));
+        assert_eq!(t1.squeeze(&env), t2.squeeze(&env));
+    }
+
+    #[test]
+    fn swapped_absorption_order_produces_different_challenges() {
+        let env = env();
+
+        // Swapped field elements
+        let mut t_ab = Transcript::new();
+        t_ab.absorb_felt(&env, Felt::new(11));
+        t_ab.absorb_felt(&env, Felt::new(22));
+
+        let mut t_ba = Transcript::new();
+        t_ba.absorb_felt(&env, Felt::new(22));
+        t_ba.absorb_felt(&env, Felt::new(11));
+
+        assert_ne!(
+            t_ab.squeeze_felt(&env),
+            t_ba.squeeze_felt(&env),
+            "swapped felt absorption order must yield different challenges"
+        );
+
+        // Swapped raw byte slices
+        let b1 = Bytes::from_slice(&env, b"alpha");
+        let b2 = Bytes::from_slice(&env, b"beta");
+
+        let mut r1 = Transcript::new();
+        r1.absorb(&env, &b1);
+        r1.absorb(&env, &b2);
+
+        let mut r2 = Transcript::new();
+        r2.absorb(&env, &b2);
+        r2.absorb(&env, &b1);
+
+        assert_ne!(
+            r1.squeeze(&env),
+            r2.squeeze(&env),
+            "swapped byte absorption order must yield different challenges"
+        );
+
+        // Swapped 32-byte digests
+        let d1 = BytesN::from_array(&env, &[0x11; 32]);
+        let d2 = BytesN::from_array(&env, &[0x22; 32]);
+
+        let mut m1 = Transcript::new();
+        m1.absorb_digest(&env, &d1);
+        m1.absorb_digest(&env, &d2);
+
+        let mut m2 = Transcript::new();
+        m2.absorb_digest(&env, &d2);
+        m2.absorb_digest(&env, &d1);
+
+        assert_ne!(
+            m1.squeeze(&env),
+            m2.squeeze(&env),
+            "swapped digest absorption order must yield different challenges"
+        );
+    }
+
+    #[test]
+    fn consecutive_squeezes_produce_distinct_challenges() {
+        let env = env();
+        let mut t = Transcript::new();
+        t.absorb_felt(&env, Felt::new(12345));
+
+        let mut digests = std::vec::Vec::new();
+        for _ in 0..5 {
+            let next = t.squeeze(&env);
+            assert!(
+                !digests.contains(&next),
+                "each squeezed digest must differ from all prior squeezes"
+            );
+            digests.push(next);
+        }
+
+        let mut felts = std::vec::Vec::new();
+        for _ in 0..5 {
+            let next = t.squeeze_felt(&env);
+            assert!(
+                !felts.contains(&next),
+                "each squeezed felt must differ from all prior squeezes"
+            );
+            felts.push(next);
+        }
+    }
 }
