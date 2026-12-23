@@ -1,0 +1,11 @@
+# BLS12-381 KZG verification boundaries
+
+The KZG verifier must reject non-canonical field elements and points that fail
+the required subgroup checks before pairing work begins. EIP-4844 versioned
+hashes must be checked against `0x01 || sha256(commitment)[1..]`, and batched
+verification must preserve the same canonical encoding rules as single-proof
+verification.
+
+Implementations should return a typed error for malformed commitments, invalid
+subgroup points, versioned-hash mismatches, and unavailable Soroban crypto
+support. No secret material or raw proof bytes should be included in errors.
