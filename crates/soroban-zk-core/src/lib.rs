@@ -2808,12 +2808,6 @@ pub struct IpaClaim {
     pub value: u256,
 }
 
-/// Batched IPA verification via randomized linear combinations.
-///
-/// Given `n` IPA claims `(C_i, z_i, v_i)`, this folds them into a single
-/// combined claim using random challenge scalars `r_i`:
-///
-///
 #[cfg(test)]
 mod tests {
     use super::*;
