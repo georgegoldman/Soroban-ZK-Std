@@ -877,17 +877,76 @@ pub mod error {
 }
 
 /// A BN254 scalar field element guaranteed to be in the range `[0, r)`.
-/// Construct exclusively via [`SafeFrom`] to enforce field bounds without panicking.
+/// Construct via [`SafeFrom`] or infallible `From` for `u8`–`u128`.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub struct Fr(u256);
 
 impl Fr {
+    pub const ZERO: Self = Self(u256::from_words(0, 0));
+    pub const ONE: Self = Self(u256::from_words(0, 1));
+
     /// Returns the inner `u256` representation of the field element.
     #[inline(always)]
     pub fn inner(&self) -> u256 {
         self.0
     }
+
+    #[inline(always)]
+    pub fn is_zero(&self) -> bool {
+        self.0 == 0
+    }
 }
+
+/// A BN254 base field element guaranteed to be in the range `[0, q)`.
+/// Construct via [`SafeFrom`] or infallible `From` for `u8`–`u128`.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub struct Fq(u256);
+
+impl Fq {
+    pub const ZERO: Self = Self(u256::from_words(0, 0));
+    pub const ONE: Self = Self(u256::from_words(0, 1));
+
+    /// Returns the inner `u256` representation of the field element.
+    #[inline(always)]
+    pub fn inner(&self) -> u256 {
+        self.0
+    }
+
+    #[inline(always)]
+    pub fn is_zero(&self) -> bool {
+        self.0 == 0
+    }
+}
+
+impl AsRef<u256> for Fr {
+    #[inline(always)]
+    fn as_ref(&self) -> &u256 {
+        &self.0
+    }
+}
+
+impl AsRef<u256> for Fq {
+    #[inline(always)]
+    fn as_ref(&self) -> &u256 {
+        &self.0
+    }
+}
+
+macro_rules! impl_from_uint {
+    ($field:ty, $($t:ty),+ $(,)?) => {
+        $(
+            impl From<$t> for $field {
+                #[inline(always)]
+                fn from(val: $t) -> Self {
+                    Self(u256::from(val))
+                }
+            }
+        )+
+    };
+}
+
+impl_from_uint!(Fr, u8, u16, u32, u64, u128);
+impl_from_uint!(Fq, u8, u16, u32, u64, u128);
 
 /// A BN254 G1 point in affine coordinates (x, y).
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
@@ -972,6 +1031,18 @@ impl SafeFrom<u256> for Fr {
         let (_, in_field) = val.overflowing_sub(Bn254::FR_MODULUS);
         if in_field {
             Ok(Fr(val))
+        } else {
+            Err(ZkError::InvalidFieldElement)
+        }
+    }
+}
+
+impl SafeFrom<u256> for Fq {
+    #[inline(always)]
+    fn safe_from(val: u256) -> Result<Self, ZkError> {
+        let (_, in_field) = val.overflowing_sub(Bn254::FQ_MODULUS);
+        if in_field {
+            Ok(Fq(val))
         } else {
             Err(ZkError::InvalidFieldElement)
         }
@@ -1075,6 +1146,61 @@ mod fr_safe_from_tests {
         // modulus mixup would have permitted.
         let result = Fr::safe_from(Bn254::FQ_MODULUS - u256::from(1u8));
         assert_eq!(result, Err(ZkError::InvalidFieldElement));
+    }
+
+    #[test]
+    fn fq_safe_from_bounds() {
+        assert_eq!(
+            Fq::safe_from(Bn254::FR_MODULUS).map(|f| f.inner()),
+            Ok(Bn254::FR_MODULUS)
+        );
+        let max = Bn254::FQ_MODULUS - u256::from(1u8);
+        assert_eq!(Fq::safe_from(max).map(|f| f.inner()), Ok(max));
+        assert_eq!(
+            Fq::safe_from(Bn254::FQ_MODULUS),
+            Err(ZkError::InvalidFieldElement)
+        );
+        assert_eq!(Fq::safe_from(u256::MAX), Err(ZkError::InvalidFieldElement));
+    }
+
+    #[test]
+    fn constants_and_is_zero() {
+        assert_eq!(Fr::ZERO.inner(), u256::from(0u8));
+        assert_eq!(Fr::ONE.inner(), u256::from(1u8));
+        assert!(Fr::ZERO.is_zero());
+        assert!(!Fr::ONE.is_zero());
+        assert!(!Fr::from(42u64).is_zero());
+
+        assert_eq!(Fq::ZERO.inner(), u256::from(0u8));
+        assert_eq!(Fq::ONE.inner(), u256::from(1u8));
+        assert!(Fq::ZERO.is_zero());
+        assert!(!Fq::ONE.is_zero());
+        assert!(!Fq::from(42u64).is_zero());
+    }
+
+    #[test]
+    fn from_uint_and_as_ref() {
+        assert_eq!(Fr::from(0u8), Fr::ZERO);
+        assert_eq!(Fr::from(1u16), Fr::ONE);
+        assert_eq!(Fr::from(u32::MAX).inner(), u256::from(u32::MAX));
+        assert_eq!(Fr::from(u64::MAX).inner(), u256::from(u64::MAX));
+        assert_eq!(Fr::from(u128::MAX).inner(), u256::from(u128::MAX));
+        assert_eq!(
+            Fr::safe_from(u256::from(u128::MAX)),
+            Ok(Fr::from(u128::MAX))
+        );
+        assert_eq!(*Fr::from(99u64).as_ref(), u256::from(99u64));
+
+        assert_eq!(Fq::from(0u8), Fq::ZERO);
+        assert_eq!(Fq::from(1u16), Fq::ONE);
+        assert_eq!(Fq::from(u32::MAX).inner(), u256::from(u32::MAX));
+        assert_eq!(Fq::from(u64::MAX).inner(), u256::from(u64::MAX));
+        assert_eq!(Fq::from(u128::MAX).inner(), u256::from(u128::MAX));
+        assert_eq!(
+            Fq::safe_from(u256::from(u128::MAX)),
+            Ok(Fq::from(u128::MAX))
+        );
+        assert_eq!(*Fq::from(99u64).as_ref(), u256::from(99u64));
     }
 }
 
