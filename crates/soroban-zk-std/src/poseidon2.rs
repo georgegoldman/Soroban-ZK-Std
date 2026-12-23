@@ -20,13 +20,13 @@ const RATE: u32 = 2;
 // ── Sponge framing (must match soroban-zk-core::poseidon2) ────────────────────
 
 /// 10* padding marker absorbed at the next free rate position on finalization.
-const PAD_MARKER: u128 = 1;
+pub(crate) const PAD_MARKER: u128 = 1;
 
 /// Domain separator mixed into the capacity element on finalization
 /// ("soroban-" || "zk-p2-v1"), separating this sponge from a bare
 /// capacity-zero Poseidon2 hash. Identical to the core crate's constant.
-const DOMAIN_CAPACITY_HI: u128 = 0x736f726f62616e2d;
-const DOMAIN_CAPACITY_LO: u128 = 0x7a6b2d70322d7631;
+pub(crate) const DOMAIN_CAPACITY_HI: u128 = 0x736f726f62616e2d;
+pub(crate) const DOMAIN_CAPACITY_LO: u128 = 0x7a6b2d70322d7631;
 
 // ── BN254 Fr modulus (used for field-addition during absorption) ───────────────
 // r = 0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001
@@ -158,7 +158,7 @@ fn reduce_full(x: &[u8; 32], m: &[u8; 32]) -> [u8; 32] {
 /// instead it fully reduces both operands and the final sum using masked byte
 /// selection over raw arrays (Issue #372). Accepting unreduced (even
 /// near-`2^256`) operands keeps the routine panic-free on hostile inputs.
-fn field_add(a: &U256, b: &U256, modulus: &U256) -> U256 {
+pub(crate) fn field_add(a: &U256, b: &U256, modulus: &U256) -> U256 {
     let env = a.env();
     let a_arr = u256_to_be_array(a);
     let b_arr = u256_to_be_array(b);
