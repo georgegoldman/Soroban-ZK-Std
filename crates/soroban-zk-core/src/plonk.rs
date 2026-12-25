@@ -17,7 +17,11 @@
 
 use ethnum::u256;
 
+use crate::serialization::ByteReader;
 use crate::{Bn254, G1Affine, G1Projective, ZkError};
+
+/// Serialized `PlonkProof` length: nine G1 points and eight scalar evaluations.
+pub const PLONK_PROOF_BYTES: usize = 9 * 64 + 8 * 32;
 
 /// A PLONK proof over BN254.
 ///
@@ -45,6 +49,39 @@ pub struct PlonkProof {
     pub quotient_evaluation: u256,
     /// Linearization evaluation `L(zeta)`.
     pub linearization_evaluation: u256,
+}
+
+impl PlonkProof {
+    /// Decode the fixed-width big-endian proof representation.
+    ///
+    /// Every point is checked for field bounds and subgroup validity and every
+    /// evaluation must be a canonical scalar-field element.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, ZkError> {
+        let mut reader = ByteReader::new(bytes, PLONK_PROOF_BYTES)?;
+        let wire_commitments = reader.read_points()?;
+        let z_commitment = reader.read_point()?;
+        let quotient_commitments = reader.read_points()?;
+        let w_zeta = reader.read_point()?;
+        let w_zeta_omega = reader.read_point()?;
+        let wire_evaluations = reader.read_scalars()?;
+        let sigma_evaluations = reader.read_scalars()?;
+        let z_omega_evaluation = reader.read_scalar()?;
+        let quotient_evaluation = reader.read_scalar()?;
+        let linearization_evaluation = reader.read_scalar()?;
+
+        Ok(Self {
+            wire_commitments,
+            z_commitment,
+            quotient_commitments,
+            w_zeta,
+            w_zeta_omega,
+            wire_evaluations,
+            sigma_evaluations,
+            z_omega_evaluation,
+            quotient_evaluation,
+            linearization_evaluation,
+        })
+    }
 }
 
 /// Scalar field interface for a PLONK instantiation.

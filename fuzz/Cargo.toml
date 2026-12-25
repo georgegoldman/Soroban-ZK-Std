@@ -1,0 +1,53 @@
+[package]
+name = "soroban-zk-std-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+members = []
+
+[dependencies]
+libfuzzer-sys = "0.4"
+soroban-sdk = { version = "27.0.2", features = ["testutils"] }
+soroban-zk-core = { path = "../crates/soroban-zk-core" }
+soroban-zk-std = { path = "../crates/soroban-zk-std" }
+stellar-xdr = { version = "27.0.0", default-features = false, features = ["std"] }
+
+[[bin]]
+name = "groth16_proof_bytes"
+path = "fuzz_targets/groth16_proof_bytes.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "groth16_vk_bytes"
+path = "fuzz_targets/groth16_vk_bytes.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "plonk_proof_bytes"
+path = "fuzz_targets/plonk_proof_bytes.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bulletproof_bytes"
+path = "fuzz_targets/bulletproof_bytes.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "xdr_decode"
+path = "fuzz_targets/xdr_decode.rs"
+test = false
+doc = false
+bench = false

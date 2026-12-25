@@ -7,6 +7,7 @@ reviewed quickly.
 
 💬 **Community / questions:** <https://t.me/SorobanZKStd>
 🔒 **Found a vulnerability?** Do **not** open a public issue. See [SECURITY.md](SECURITY.md).
+🤝 **Community standards:** [Code of Conduct](CODE_OF_CONDUCT.md) · [Support](SUPPORT.md)
 
 ---
 
@@ -71,6 +72,7 @@ CI additionally runs **Miri** (memory safety, `soroban-zk-core`), **Kani** (form
 - **Heavy tests and Miri.** Tests that do elliptic-curve scalar multiplication, proving or MSMs
   are ~10,000× slower under Miri. Mark them `#[cfg_attr(miri, ignore)]`.
 - **Tests are required** for every fix/feature. Put unit tests next to the code in a `mod tests` block.
+- **SPDX headers.** New Rust source files must start with `// SPDX-License-Identifier: Apache-2.0`.
 - **Keep PRs focused.** No drive-by reformatting, no unrelated dependency bumps, no unrelated files.
 - **Where code goes.** Pure math → `crates/soroban-zk-core`. Soroban integration (host functions,
   storage, events) → `crates/soroban-zk-std`. Sample/production contracts → `contracts/`.
@@ -115,7 +117,18 @@ We have been targeted by malicious pull requests ("PolinRider"-style droppers). 
 - **Never run scripts, `npm install`, or `git checkout` of untrusted branches** on your machine
   before reading the diff on GitHub. If your own machine or token may be compromised, rotate your credentials.
 
-## 7. Review and merge
+## 7. Fuzzing and crash triage
+
+The coverage-guided fuzz smoke workflow can be started manually from the
+Actions tab; scheduled runs exercise each target for a bounded interval. To
+reproduce a finding locally, install `cargo-fuzz` and run the target named in
+the workflow with its saved corpus. Preserve the crashing input, command, and
+target output; minimize it with `cargo fuzz tmin`, then add the minimized input
+as a regression test or seed after confirming the failure is reproducible.
+Do not publish exploitable vulnerability details in an issue; follow
+[SECURITY.md](SECURITY.md) for private reporting.
+
+## 8. Review and merge
 
 - Maintainers review in the order the CI is green; failing CI = not reviewed.
 - Address review comments with new commits; do not force-push over reviewed history without saying so.
@@ -195,3 +208,4 @@ This script traverses `docs/`, skips `specs/`, and exits non-zero if any forbidd
 - [ ] WASM size within budget
 - [ ] Docs use `.mdx` (outside `specs/`) with frontmatter; internal links use `.mdx` paths
 - [ ] No unrelated changes, binaries or new root-level files
+- Read the [Code of Conduct](CODE_OF_CONDUCT.md) and [Support guide](SUPPORT.md).

@@ -39,6 +39,12 @@ zk-soroban = { git = "https://github.com/georgegoldman/Soroban-ZK-Std" }
 ## 🛠️ Contributing to Soroban-ZK-Std
 Soroban-ZK-Std is a high-performance, no_std cryptographic library optimized specifically for the Stellar network. Because we operate within the strict limits of the Soroban Virtual Machine, our contribution standards are higher than standard Rust projects.
 
+## Community
+
+- [Code of Conduct](CODE_OF_CONDUCT.md)
+- [Support and questions](SUPPORT.md)
+- [Contributing guide](CONTRIBUTING.md)
+
 💬 Community
 Join our Telegram group to collaborate with other contributors and get real-time support: https://t.me/SorobanZKStd
 
@@ -111,3 +117,7 @@ Before submitting a Pull Request (PR), you **must** run the local bouncer. Read 
 
 ## 📝 Pull Request Template
 When you open a PR, please use the provided template. Briefly explain the **Mathematical Logic** behind your changes and provide the **Instruction Cost** (gas) if applicable.
+
+## License
+
+This project is licensed under the [Apache License 2.0](LICENSE).

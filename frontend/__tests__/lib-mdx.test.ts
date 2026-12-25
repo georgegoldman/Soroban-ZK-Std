@@ -4,8 +4,7 @@
  * Verifies slug discovery and file path resolution from content/docs/.
  */
 import path from 'path';
-import fs from 'fs';
-import { getAllDocSlugs, getDocFilePath, stripFrontmatter } from '@/lib/mdx';
+import { getAllDocSlugs, getDocFilePath, getDocLastUpdated, getDocSourcePath } from '@/lib/mdx';
 
 describe('getAllDocSlugs', () => {
   it('returns an array', () => {
@@ -40,6 +39,20 @@ describe('getDocFilePath', () => {
   it('returns null for a slug that does not exist', () => {
     const filePath = getDocFilePath('this-page-does-not-exist-xyz');
     expect(filePath).toBeNull();
+  });
+
+  it('maps a nested source file to its GitHub repository path', () => {
+    const filePath = getDocFilePath('fri');
+    expect(filePath).not.toBeNull();
+    expect(getDocSourcePath(filePath!)).toBe(
+      'frontend/content/docs/math-and-cryptography/fri.md',
+    );
+  });
+
+  it('returns a valid ISO date for a known document', () => {
+    const filePath = getDocFilePath('getting-started');
+    expect(filePath).not.toBeNull();
+    expect(getDocLastUpdated(filePath!)).toMatch(/^\d{4}-\d{2}-\d{2}$/);
   });
 
   it('returned path ends with .mdx or .md', () => {
