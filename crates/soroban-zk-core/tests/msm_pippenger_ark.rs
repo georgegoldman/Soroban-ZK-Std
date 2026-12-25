@@ -18,6 +18,15 @@ use soroban_zk_core::{
 /// Sizes mandated by the issue's acceptance criteria.
 const SIZES: [usize; 5] = [1, 2, 16, 64, 128];
 
+/// Pippenger window-size edge cases (issue #860): `n = 0`, `n = 1`, and for
+/// each `k` in `1..=8` the sizes `2^k - 1`, `2^k`, `2^k + 1`, plus the
+/// naive/Montgomery boundary (`4`/`5`) and the `c = 4`/`c = 5` window switch
+/// (`95`/`96`/`97`).
+const EDGE_SIZES: [usize; 27] = [
+    0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 95, 96, 97, 127, 128, 129, 255,
+    256, 257,
+];
+
 const INFINITY: G1Affine = G1Affine {
     x: u256::from_words(0, 0),
     y: u256::from_words(0, 0),
@@ -235,6 +244,88 @@ fn msm_with_points_at_infinity() {
         }
         let sc = random_scalars(&mut rng, n);
         check("infinity-points", &ap, &cp, &sc);
+    }
+}
+
+#[test]
+#[cfg_attr(miri, ignore)]
+fn msm_edge_sizes_match_ark() {
+    let mut rng = Rng(860_001);
+    for n in EDGE_SIZES {
+        let (ap, cp) = random_points(&mut rng, n);
+        let sc = random_scalars(&mut rng, n);
+        check("edge-random", &ap, &cp, &sc);
+    }
+}
+
+#[test]
+#[cfg_attr(miri, ignore)]
+fn msm_edge_sizes_zero_scalars() {
+    let mut rng = Rng(860_002);
+    for n in EDGE_SIZES {
+        let (ap, cp) = random_points(&mut rng, n);
+
+        // Every scalar is zero => affine infinity for both implementations.
+        let sc = vec![u256::from(0u8); n];
+        check("edge-all-zero", &ap, &cp, &sc);
+        assert_eq!(core_msm(&cp, &sc), INFINITY, "all-zero scalars n={n}");
+    }
+}
+
+#[test]
+#[cfg_attr(miri, ignore)]
+fn msm_edge_sizes_identity_point() {
+    let mut rng = Rng(860_003);
+    for n in EDGE_SIZES {
+        if n == 0 {
+            // The empty case is covered by `msm_empty_is_identity`.
+            continue;
+        }
+        let (ap, cp) = random_points(&mut rng, n);
+        let sc = random_scalars(&mut rng, n);
+
+        // The identity point at the first, middle, and last positions.
+        let mut positions = vec![0, n / 2, n - 1];
+        positions.sort_unstable();
+        positions.dedup();
+        for &pos in &positions {
+            let mut ap = ap.clone();
+            let mut cp = cp.clone();
+            ap[pos] = ArkAffine::zero();
+            cp[pos] = INFINITY;
+            check("edge-identity-pos", &ap, &cp, &sc);
+        }
+
+        // Every point is the identity.
+        check(
+            "edge-all-identity",
+            &vec![ArkAffine::zero(); n],
+            &vec![INFINITY; n],
+            &sc,
+        );
+    }
+}
+
+#[test]
+#[cfg_attr(miri, ignore)]
+fn msm_edge_sizes_duplicate_points() {
+    let mut rng = Rng(860_004);
+    for n in EDGE_SIZES {
+        let (base_ark, base_core) = random_points(&mut rng, 2);
+        let sc = random_scalars(&mut rng, n);
+
+        // Two distinct points alternating across the vector.
+        let ap: Vec<ArkAffine> = (0..n).map(|i| base_ark[i % 2]).collect();
+        let cp: Vec<G1Affine> = (0..n).map(|i| base_core[i % 2]).collect();
+        check("edge-alternating", &ap, &cp, &sc);
+
+        // The very same point everywhere.
+        check(
+            "edge-same-point",
+            &vec![base_ark[0]; n],
+            &vec![base_core[0]; n],
+            &sc,
+        );
     }
 }
 
