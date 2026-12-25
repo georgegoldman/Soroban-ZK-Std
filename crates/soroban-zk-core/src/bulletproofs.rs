@@ -18,7 +18,8 @@
 
 #![allow(clippy::needless_range_loop)]
 
-use crate::{Bn254, G1Affine, G1Projective};
+use crate::serialization::ByteReader;
+use crate::{Bn254, G1Affine, G1Projective, ZkError};
 use ethnum::u256;
 use sha2::{Digest, Sha256};
 
@@ -28,6 +29,8 @@ pub const NBITS: usize = 64;
 const N: usize = NBITS;
 /// Number of inner-product recursion rounds: `log2(N)`.
 const IP_ROUNDS: usize = 64usize.trailing_zeros() as usize;
+/// Serialized size of a self-contained Bulletproof, including all generators.
+pub const BULLETPROOF_BYTES: usize = (2 * N + 1 + 5 + 2 * IP_ROUNDS) * 64 + 5 * 32;
 
 /// `2^64` — the exclusive upper bound of the proven range.
 pub const TWO64: u256 = u256::from_words(0u128, 0x10000000000000000u128);
@@ -636,6 +639,49 @@ pub struct BulletproofProof {
 }
 
 impl BulletproofProof {
+    /// Decode a fixed-width self-contained Bulletproof representation.
+    ///
+    /// The encoding contains both generator vectors, the blinding generator,
+    /// the range proof, and its inner-product argument. Points and scalars are
+    /// validated while decoding; malformed lengths and values return an error.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, ZkError> {
+        let mut reader = ByteReader::new(bytes, BULLETPROOF_BYTES)?;
+        let g = reader.read_points()?;
+        let h = reader.read_points()?;
+        let h_blind = reader.read_point()?;
+        let generators = Generators { g, h, h_blind };
+
+        let v = reader.read_point()?;
+        let a = reader.read_point()?;
+        let s = reader.read_point()?;
+        let t1 = reader.read_point()?;
+        let t2 = reader.read_point()?;
+        let [taux, mu, t_hat] = reader.read_scalars()?;
+        let l = reader.read_points()?;
+        let r = reader.read_points()?;
+        let [a_scalar, b_scalar] = reader.read_scalars()?;
+
+        Ok(Self {
+            generators,
+            proof: RangeProof {
+                v,
+                a,
+                s,
+                t1,
+                t2,
+                taux,
+                mu,
+                t_hat,
+                ip_proof: InnerProductProof {
+                    l,
+                    r,
+                    a: a_scalar,
+                    b: b_scalar,
+                },
+            },
+        })
+    }
+
     /// Construct a new `BulletproofProof` from an existing proof and its
     /// generator set.
     pub fn new(proof: RangeProof, generators: Generators) -> Self {

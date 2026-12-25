@@ -6,11 +6,12 @@ import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
 import rehypeSlug from 'rehype-slug';
 import { DocsLayout } from '@/components/DocsLayout';
+import { CopyPageButton } from '@/components/CopyPageButton';
 import { Alert } from '@/components/mdx/Alert';
 import { Callout } from '@/components/mdx/Callout';
 import { Demo } from '@/components/mdx/Demo';
 import { MdxCodeBlock } from '@/components/mdx/MdxCodeBlock';
-import { getAllDocSlugs, getDocFilePath } from '@/lib/mdx';
+import { getAllDocSlugs, getDocFilePath, getDocLastUpdated, getDocSourcePath } from '@/lib/mdx';
 
 function stripFrontmatter(source: string): string {
   if (!source.startsWith('---\n')) {
@@ -134,10 +135,36 @@ export default async function MdxDocPage({ params }: PageProps) {
   if (!filePath) notFound();
 
   const source = stripFrontmatter(fs.readFileSync(filePath, 'utf-8'));
+  const sourcePath = getDocSourcePath(filePath);
+  const lastUpdated = getDocLastUpdated(filePath);
 
   return (
     <DocsLayout>
       <article className="max-w-3xl min-w-0 break-words">
+        <div className="mb-8 flex flex-wrap items-center justify-between gap-3 border-b border-neutral-200 pb-4 text-sm dark:border-neutral-800">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-neutral-500 dark:text-neutral-400">
+            <a
+              href={`https://github.com/georgegoldman/Soroban-ZK-Std/edit/main/${sourcePath}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="font-medium text-blue-600 hover:underline dark:text-blue-400"
+            >
+              Edit this page on GitHub
+            </a>
+            <span>
+              Last updated{' '}
+              <time dateTime={lastUpdated}>
+                {new Date(`${lastUpdated}T00:00:00Z`).toLocaleDateString('en-US', {
+                  year: 'numeric',
+                  month: 'long',
+                  day: 'numeric',
+                  timeZone: 'UTC',
+                })}
+              </time>
+            </span>
+          </div>
+          <CopyPageButton markdown={fs.readFileSync(filePath, 'utf-8')} />
+        </div>
         <MDXRemote
           source={source}
           components={mdxComponents}
