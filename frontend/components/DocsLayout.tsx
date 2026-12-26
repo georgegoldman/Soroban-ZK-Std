@@ -33,7 +33,7 @@ export function DocsLayout({ children }: DocsLayoutProps) {
         <Sidebar open={sidebarOpen} onClose={() => setSidebarOpen(false)} />
 
         {/* Main Content */}
-        <main id="main-content" className="flex-1 min-w-0 flex">
+        <main id="main-content" tabIndex={-1} className="flex-1 min-w-0 flex">
           <div className="flex-1 min-w-0">
             <div className="max-w-4xl mx-auto px-6 md:px-8 py-10 md:py-14">
               {children}
