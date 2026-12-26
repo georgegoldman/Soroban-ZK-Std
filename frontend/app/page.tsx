@@ -2,8 +2,7 @@ import React from 'react';
 
 export default function Home() {
   return (
-    <main className="min-h-screen font-sans bg-white dark:bg-[#111111] text-[#222] dark:text-[#eeeeee] transition-colors duration-300">
-      
+    <div className="min-h-screen font-sans bg-white dark:bg-[#111111] text-[#222] dark:text-[#eeeeee] transition-colors duration-300">
       {/* Navbar */}
       <header className="w-full border-b border-gray-200 dark:border-[#333] transition-colors duration-300">
         <div className="max-w-5xl mx-auto px-6 h-14 flex items-center justify-between">
@@ -24,6 +23,7 @@ export default function Home() {
         </div>
       </header>
 
+      <main id="main-content" tabIndex={-1}>
       {/* Hero */}
       <section className="max-w-5xl mx-auto px-6 pt-24 pb-16 md:pt-32 md:pb-24 flex flex-col items-center text-center">
         <h1 className="text-5xl md:text-7xl font-bold tracking-tight mb-4">
@@ -116,6 +116,7 @@ export default function Home() {
           Learn more about Neslabs.io
         </a>
       </section>
+      </main>
 
       {/* Footer */}
       <footer className="border-t border-gray-200 dark:border-[#333] transition-colors duration-300">
@@ -126,6 +127,6 @@ export default function Home() {
           </a>
         </div>
       </footer>
-    </main>
+    </div>
   );
 }
