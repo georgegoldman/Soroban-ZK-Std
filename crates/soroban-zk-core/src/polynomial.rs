@@ -370,9 +370,18 @@ mod tests {
 
     #[test]
     fn dense_multiplication_enforces_bound() {
+        let a = DensePolynomial::<3>::from_coefficients_slice(&[one(), one()]).unwrap();
+        let b = DensePolynomial::<3>::from_coefficients_slice(&[one(), one()]).unwrap();
+
+        assert_eq!(a.try_mul(&b).unwrap().len, 3);
+
         let a = DensePolynomial::<3>::from_coefficients_slice(&[one(), one(), one()]).unwrap();
         let b = DensePolynomial::<3>::from_coefficients_slice(&[one(), one(), one()]).unwrap();
 
         assert_eq!(a.try_mul(&b), Err(ZkError::InvalidInput));
+        assert_eq!(
+            DensePolynomial::<3>::from_coefficients_slice(&[one(), one(), one(), one()]),
+            Err(ZkError::InvalidInput)
+        );
     }
 }
