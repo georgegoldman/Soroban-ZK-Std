@@ -5,6 +5,7 @@ Use it to estimate whether your proof workflow fits within a single Soroban
 transaction before writing any contract code.
 
 > **Soroban limits (Protocol 21+)**
+>
 > - CPU instructions per transaction: **100,000,000**
 > - Total composite budget (pairing-inclusive): **400,000,000**
 >
@@ -154,6 +155,7 @@ host function (CAP-0074).
 ### Full Groth16 verify (1 public input)
 
 Comprises:
+
 1. MSM(2) public-input accumulator — WASM guest cost (~138 M, category B)
 2. 4-pair pairing check — host function cost (~29.3 M, category A)
 

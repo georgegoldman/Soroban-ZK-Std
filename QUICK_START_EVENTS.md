@@ -3,6 +3,7 @@
 ## TL;DR
 
 This feature adds detailed event emission for ZK proof verification. Instead of just getting "verification failed", you now get:
+
 - **What failed**: Specific constraint or validation
 - **Where it failed**: Exact stage in the verification pipeline  
 - **Why it failed**: Detailed context (e.g., "input #2 exceeds field modulus")
@@ -183,7 +184,7 @@ console.log("Failures by stage:", failuresByStage);
 
 ### Event Topics Format
 
-```
+```text
 Topic 0: "zk_verification" (fixed)
 Topic 1: proof_system ("groth16", "halo2", etc.)
 Topic 2: success (true/false)
@@ -266,7 +267,7 @@ soroban events --id <contract-id> --count 10
 
 Events provide actionable context:
 
-```
+```text
 ❌ Before: "Verification failed"
 ✅ After: "Public input #1 exceeds BN254 field modulus"
 ```

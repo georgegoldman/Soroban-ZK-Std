@@ -101,6 +101,7 @@ Events are published with topics for easy filtering:
 ```
 
 Examples:
+
 - `("zk_verification", "groth16", true)` - Success
 - `("zk_verification", "groth16", false)` - Failure
 
@@ -192,27 +193,27 @@ publish_verification_event(&env, event);
 1. **Anti-Replay Check** (Stage 0)
    - Checks if proof was previously verified
    - Event: `ReplayDetected` with nullifier context
-   
+
 2. **Verifying Key Load** (Stage 1)
    - Loads VK from persistent storage
    - Event: `StorageError` if VK missing
-   
+
 3. **Proof Deserialization** (Stage 2)
    - Decodes proof bytes into curve points
    - Event: `DeserializationError` with invalid point name
-   
+
 4. **Public Inputs Validation** (Stage 3)
    - Checks inputs are valid BN254 scalars
    - Event: `InvalidFieldElement` with input index
-   
+
 5. **Curve Validation** (Stage 4)
    - Validates points are on curve and in correct subgroup
    - Event: `DeserializationError` with subgroup context
-   
+
 6. **Pairing Check** (Stage 5)
    - Computes multi-pairing equation
    - Event: `PairingCheckFailed` with equation details
-   
+
 7. **Nullifier Recording** (Stage 6)
    - Records proof to prevent replay
    - Event: `StorageError` if write fails
@@ -243,6 +244,7 @@ cargo test -p shielded-asset-template
 ```
 
 Test coverage includes:
+
 - ✅ Successful verification events
 - ✅ Failure events for each stage
 - ✅ Failure context construction
@@ -277,6 +279,7 @@ The structured event system is designed for minimal overhead:
 - **Efficient serialization**: Uses native Soroban event types
 
 Estimated gas overhead:
+
 - Success case: < 5% (single event emission)
 - Failure case: < 10% (single event + context construction)
 
@@ -302,6 +305,7 @@ The event system enhances security in several ways:
 ## Dependencies
 
 No new external dependencies added. Uses only:
+
 - `soroban-sdk` (existing)
 - `soroban-zk-core` (existing)
 - Standard Rust library features
@@ -311,6 +315,7 @@ No new external dependencies added. Uses only:
 This feature is implemented in branch: `enhance-zk-verification-events`
 
 To merge:
+
 ```bash
 git checkout main
 git merge enhance-zk-verification-events
@@ -319,6 +324,7 @@ git merge enhance-zk-verification-events
 ## Questions or Issues?
 
 For questions or issues related to this feature:
+
 1. Refer to `EVENTS.md` for comprehensive documentation
 2. Check example contract in `contracts/shielded-asset-template/`
 3. Review unit tests in `crates/soroban-zk-std/src/events.rs`

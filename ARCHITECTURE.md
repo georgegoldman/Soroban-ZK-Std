@@ -153,7 +153,7 @@ artifact to the tier matching its lifecycle and wraps every key in a
 | --- | --- | --- | --- | --- |
 | `vk.rs` | `VkStorageKey::VkMeta` | `Persistent` | `{ chunk_count: u32, total_len: u32 }` | Threshold `17,280` (~1d) -> Extend `518,400` (~30d) |
 | `vk.rs` | `VkStorageKey::VkChunk(i)` | `Persistent` | Serialized VK slice (`<= 32 KiB`, `VK_CHUNK_SIZE`) | Threshold `17,280` (~1d) -> Extend `518,400` (~30d) |
-| `nullifier.rs` | `NullifierKey::Spent(BytesN<32>)` | `Persistent` | `bool` (`true`), key = `SHA-256(proof || inputs)` | Threshold `17,280` (~1d) -> Extend `518,400` (~30d) |
+| `nullifier.rs` | `NullifierKey::Spent(BytesN<32>)` | `Persistent` | `bool` (`true`), key = `SHA-256(proof \|\| inputs)` | Threshold `17,280` (~1d) -> Extend `518,400` (~30d) |
 | `cache.rs` | `ConstantKey::*` | `Instance` | Poseidon2 constants/diagonal, `Fr` modulus, G1/G2 generators, Rescue-Prime params | Instance TTL bumped on every read (`17,280` -> `518,400`) |
 | `vk.rs` | `ProofContextKey::Active` | `Temporary` | Active proof payload marker managed by `VerificationContext` RAII guard | Auto-removed on `Drop`; TTL fallback `17,280` -> `518,400` |
 

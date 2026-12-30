@@ -28,7 +28,7 @@ altering binary output.
 
 ### `soroban-zk-core` dependency tree
 
-```
+```text
 soroban-zk-core v0.1.0
 └── ethnum v1.5.3  (default-features = false)
 ```
@@ -39,7 +39,7 @@ disabling the optional `serde` and LLVM intrinsics features.
 
 ### `zk-soroban` dependency tree
 
-```
+```text
 zk-soroban v0.1.0
 ├── soroban-sdk v26.0.1   (default-features = false, features = ["hazmat-crypto"])
 ├── ethnum v1.5.3         (default-features = false)
@@ -189,6 +189,7 @@ cargo bench -p soroban-zk-std
 > to < 20M. The MSM guest-code cost is not metered by the mock budget API.
 
 The CI assertion in `crates/soroban-zk-std/benches/instruction_cost.rs` enforces:
+
 - `cost < 400_000_000` (hard Soroban transaction limit — both mock and live)
 - `cost < 100_000_000` (CI gate in mock environment — well below the 400M wall)
 
